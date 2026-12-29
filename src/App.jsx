@@ -353,7 +353,7 @@ function App() {
                 JSON.stringify({
                   type: 'chatter-message',
                   text: response,
-                  aiGenerated: true,
+                  aiGenerated: false,
                 }),
               ),
             )
@@ -364,7 +364,7 @@ function App() {
               sender: peerIdRef.current,
               text: response,
               timestamp,
-              isAiGenerated: true,
+              isAiGenerated: false,
             })
           } catch (generationError) {
             if (!disposed) {
