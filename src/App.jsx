@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { createHelia } from 'helia'
 import { Libp2pOptions } from './libp2p-config.js'
+import { IDBDatastore } from 'datastore-idb';
+import { IDBBlockstore } from 'blockstore-idb';
 
 const TOPIC = '_messages._chatter'
 const textEncoder = new TextEncoder()
@@ -54,7 +56,18 @@ function App() {
 
     const startNode = async () => {
       try {
-        helia = await createHelia({ libp2p: Libp2pOptions })
+        const datastore = new IDBDatastore("datastore");
+        const blockstore = new IDBBlockstore("./blockstore");
+
+        await datastore.open();
+        await blockstore.open();
+
+        helia = await createHelia({ 
+          libp2p: Libp2pOptions,
+
+          datastore,
+          blockstore
+        })
         await helia.start()
 
         if (disposed) {
