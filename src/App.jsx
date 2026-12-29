@@ -16,17 +16,27 @@ const DISCOVERY_BLOCK_REQUEST_TIMEOUT = 30000
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
 
-async function requestOrPinDiscoveryBlock(helia) {
+async function requestOrPinDiscoveryBlock(helia, queuePeerDial) {
   const block = textEncoder.encode(DISCOVERY_MARKER)
   const cid = CID.createV1(raw.code, await sha256.digest(block))
   let requestError
 
+  await helia.blockstore.put(cid, block)
+  if (!(await helia.pins.isPinned(cid))) {
+    for await (const _ of helia.pins.add(cid)) {
+      // Consume the pin operation to completion.
+    }
+  }
+  await helia.routing.provide(cid)
+  console.log(`pinned: ${cid}`)
+
   try {
     let receivedBlock = false
-    for await (const _ of helia.libp2p.contentRouting.findProviders(cid, {
+    for await (const peer of helia.libp2p.contentRouting.findProviders(cid, {
       signal: AbortSignal.timeout(DISCOVERY_BLOCK_REQUEST_TIMEOUT),
     })) {
       receivedBlock = true
+      queuePeerDial(peer.id)
     }
 
     if (!receivedBlock) {
@@ -37,15 +47,7 @@ async function requestOrPinDiscoveryBlock(helia) {
     requestError = error
   }
 
-  console.warn('Unable to fetch the discovery marker block; pinning it locally', requestError)
-  await helia.blockstore.put(cid, block)
-  if (!(await helia.pins.isPinned(cid))) {
-    for await (const _ of helia.pins.add(cid)) {
-      // Consume the pin operation to completion.
-    }
-  }
-  await helia.routing.provide(cid)
-  console.log(`pinned: ${cid}`)
+  console.warn('Unable to fetch the discovery marker block:', requestError)
 }
 
 function App() {
@@ -300,7 +302,7 @@ function App() {
         //     }
         //   })
         // })
-        void requestOrPinDiscoveryBlock(helia).catch((blockError) => {
+        void requestOrPinDiscoveryBlock(helia, queuePeerDial).catch((blockError) => {
           if (!disposed) {
             setError(
               blockError instanceof Error ? blockError.message : String(blockError),
