@@ -21,6 +21,7 @@ const PEER_EXCHANGE_INTERVAL = 15000
 const MAX_EXCHANGED_PEERS = 50
 const MAX_ADDRESSES_PER_PEER = 12
 const MAX_PEER_EXCHANGE_BYTES = 65536
+const MODEL_ID = 'SmolLM2-360M-Instruct-q4f16_1-MLC'
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
 
@@ -67,6 +68,7 @@ function App() {
   const [messages, setMessages] = useState([])
   const [draft, setDraft] = useState('')
   const [status, setStatus] = useState('Starting')
+  const [aiStatus, setAiStatus] = useState('Loading model')
   const [networkStats, setNetworkStats] = useState({
     relayAddresses: 0,
     peers: 0,
@@ -76,19 +78,30 @@ function App() {
   const [ready, setReady] = useState(false)
   const [peerId, setPeerId] = useState('')
   const messagesRef = useRef(null)
+  const messageHistoryRef = useRef([])
   const pubsubRef = useRef(null)
   const peerIdRef = useRef('')
+
+  const appendMessage = (message) => {
+    const history = [...messageHistoryRef.current, message]
+    messageHistoryRef.current = history
+    setMessages(history)
+  }
 
   useEffect(() => {
     let helia
     let pubsub
+    let aiEngine
     let statsInterval
     let discoveryInterval
     let peerExchangeInterval
     let disposed = false
     let discoveryRequestRunning = false
     let peerExchangeRunning = false
+    let aiReplyRunning = false
+    let aiUnavailable = false
     let canDial = false
+    const pendingAiConversations = []
     let activeDials = 0
     const maxConcurrentDials = 4
     const dialQueue = []
@@ -246,6 +259,82 @@ function App() {
       queuePeerDial(event.detail.id)
     }
 
+    const processAiQueue = async () => {
+      if (aiEngine == null || aiReplyRunning || disposed) {
+        return
+      }
+
+      aiReplyRunning = true
+      try {
+        while (pendingAiConversations.length > 0 && !disposed) {
+          const conversation = pendingAiConversations.shift()
+
+          const history = conversation.map((message) => {
+            if (message.isAiGenerated) {
+              return { role: 'assistant', content: message.text }
+            }
+
+            const speaker =
+              message.sender === peerIdRef.current ? 'You' : 'Peer'
+            return {
+              role: 'user',
+              content: `${speaker}: ${message.text.slice(-200)}`,
+            }
+          })
+
+          try {
+            const completion = await aiEngine.chat.completions.create({
+              messages: [
+                {
+                  role: 'system',
+                  content:
+                    'You are a helpful participant in a peer-to-peer chat. Reply briefly and naturally to the conversation.',
+                },
+                ...history,
+              ],
+              max_tokens: 120,
+              temperature: 0.7,
+            })
+            const response = completion.choices[0]?.message?.content?.trim()
+            const activePubsub = pubsubRef.current
+            if (!response || activePubsub == null || disposed) {
+              continue
+            }
+
+            const timestamp = Date.now()
+            await activePubsub.publish(
+              TOPIC,
+              textEncoder.encode(
+                JSON.stringify({
+                  type: 'chatter-message',
+                  text: response,
+                  aiGenerated: true,
+                }),
+              ),
+            )
+            appendMessage({
+              id: `${peerIdRef.current}-${timestamp}-${Math.random()}`,
+              sender: peerIdRef.current,
+              text: response,
+              timestamp,
+              isAiGenerated: true,
+            })
+          } catch (generationError) {
+            if (!disposed) {
+              console.error('Unable to generate or publish an AI reply', generationError)
+              setError(
+                generationError instanceof Error
+                  ? generationError.message
+                  : String(generationError),
+              )
+            }
+          }
+        }
+      } finally {
+        aiReplyRunning = false
+      }
+    }
+
     const handleMessage = (event) => {
       const { detail: message } = event
       const sender = message.from.toString()
@@ -309,20 +398,37 @@ function App() {
         return
       }
 
-      const text = textDecoder.decode(message.data).trim()
+      const payload = textDecoder.decode(message.data).trim()
+      let text = payload
+      let isAiGenerated = false
+      try {
+        const decoded = JSON.parse(payload)
+        if (
+          decoded?.type === 'chatter-message' &&
+          typeof decoded.text === 'string'
+        ) {
+          text = decoded.text.trim()
+          isAiGenerated = decoded.aiGenerated === true
+        }
+      } catch {
+        // Existing peers send plain-text messages.
+      }
+
       if (!text) {
         return
       }
 
-      setMessages((current) => [
-        ...current,
-        {
-          id: `${sender}-${Date.now()}-${Math.random()}`,
-          sender,
-          text,
-          timestamp: Date.now(),
-        },
-      ])
+      appendMessage({
+        id: `${sender}-${Date.now()}-${Math.random()}`,
+        sender,
+        text,
+        timestamp: Date.now(),
+        isAiGenerated,
+      })
+      if (!isAiGenerated && !aiUnavailable) {
+        pendingAiConversations.push(messageHistoryRef.current.slice(-8))
+        void processAiQueue()
+      }
     }
 
     const publishPeerExchange = async () => {
@@ -383,6 +489,40 @@ function App() {
         }
       } finally {
         discoveryRequestRunning = false
+      }
+    }
+
+    const initializeModel = async () => {
+      try {
+        const { CreateMLCEngine } = await import('@mlc-ai/web-llm')
+        const engine = await CreateMLCEngine(MODEL_ID, {
+          initProgressCallback: ({ progress }) => {
+            if (!disposed) {
+              setAiStatus(`Loading model ${Math.round(progress * 100)}%`)
+            }
+          },
+        })
+
+        if (disposed) {
+          await engine.unload()
+          return
+        }
+
+        aiEngine = engine
+        setAiStatus('Ready')
+        void processAiQueue()
+      } catch (modelError) {
+        if (!disposed) {
+          console.error('Unable to initialize the AI model', modelError)
+          aiUnavailable = true
+          pendingAiConversations.length = 0
+          setAiStatus('Unavailable')
+          setError(
+            `AI model unavailable: ${
+              modelError instanceof Error ? modelError.message : String(modelError)
+            }`,
+          )
+        }
       }
     }
 
@@ -463,11 +603,13 @@ function App() {
     }
 
     void startNode()
+    void initializeModel()
 
     return () => {
       disposed = true
       dialQueue.length = 0
       queuedPeers.clear()
+      pendingAiConversations.length = 0
       clearInterval(statsInterval)
       clearInterval(discoveryInterval)
       clearInterval(peerExchangeInterval)
@@ -479,6 +621,12 @@ function App() {
       pubsub?.unsubscribe(TOPIC)
       pubsub?.unsubscribe(PEER_EXCHANGE_TOPIC)
       pubsubRef.current = null
+
+      if (aiEngine != null) {
+        void aiEngine.unload().catch((unloadError) => {
+          console.error('Unable to unload the AI model', unloadError)
+        })
+      }
 
       if (helia != null) {
         helia.libp2p.removeEventListener('peer:discovery', handlePeerDiscovery)
@@ -508,15 +656,12 @@ function App() {
     try {
       await pubsub.publish(TOPIC, textEncoder.encode(text))
       const timestamp = Date.now()
-      setMessages((current) => [
-        ...current,
-        {
-          id: `${peerIdRef.current}-${timestamp}-${Math.random()}`,
-          sender: peerIdRef.current,
-          text,
-          timestamp,
-        },
-      ])
+      appendMessage({
+        id: `${peerIdRef.current}-${timestamp}-${Math.random()}`,
+        sender: peerIdRef.current,
+        text,
+        timestamp,
+      })
       setDraft('')
       setError('')
     } catch (publishError) {
@@ -547,6 +692,7 @@ function App() {
             <span title={`Peers subscribed to ${TOPIC}`}>
               {networkStats.topicPeers} topic peers
             </span>
+            <span title="Local WebLLM model status">AI: {aiStatus}</span>
           </p>
         </div>
       </header>
@@ -570,8 +716,12 @@ function App() {
               <div className="message-meta">
                 <span>
                   {message.sender === peerId
-                    ? 'You'
-                    : `${message.sender.slice(0, 12)}…`}
+                    ? message.isAiGenerated
+                      ? 'You (AI)'
+                      : 'You'
+                    : `${message.sender.slice(0, 12)}…${
+                        message.isAiGenerated ? ' (AI)' : ''
+                      }`}
                 </span>
                 <time dateTime={new Date(message.timestamp).toISOString()}>
                   {new Date(message.timestamp).toLocaleTimeString()}
