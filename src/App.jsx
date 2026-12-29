@@ -10,6 +10,11 @@ function App() {
   const [messages, setMessages] = useState([])
   const [draft, setDraft] = useState('')
   const [status, setStatus] = useState('Starting')
+  const [networkStats, setNetworkStats] = useState({
+    relayAddresses: 0,
+    peers: 0,
+    topicPeers: 0,
+  })
   const [error, setError] = useState('')
   const [ready, setReady] = useState(false)
   const [peerId, setPeerId] = useState('')
@@ -20,6 +25,7 @@ function App() {
   useEffect(() => {
     let helia
     let pubsub
+    let statsInterval
     let disposed = false
 
     const handleMessage = (event) => {
@@ -62,6 +68,20 @@ function App() {
         pubsub.addEventListener('message', handleMessage)
         pubsub.subscribe(TOPIC)
         pubsubRef.current = pubsub
+
+        const updateNetworkStats = () => {
+          setNetworkStats({
+            relayAddresses: helia.libp2p
+              .getMultiaddrs()
+              .filter((address) => address.toString().includes('/p2p-circuit'))
+              .length,
+            peers: helia.libp2p.getPeers().length,
+            topicPeers: pubsub.getSubscribers(TOPIC).length,
+          })
+        }
+
+        updateNetworkStats()
+        statsInterval = setInterval(updateNetworkStats, 3000)
         setStatus('Connected')
         setReady(true)
       } catch (startError) {
@@ -78,6 +98,7 @@ function App() {
 
     return () => {
       disposed = true
+      clearInterval(statsInterval)
       pubsub?.removeEventListener('message', handleMessage)
       pubsub?.unsubscribe(TOPIC)
       pubsubRef.current = null
@@ -135,10 +156,21 @@ function App() {
           <h1>Chatter</h1>
           <p className="topic">Topic: {TOPIC}</p>
         </div>
-        <p className={`connection connection-${status.toLowerCase()}`}>
-          <span aria-hidden="true" />
-          {status}
-        </p>
+        <div className="connection-status">
+          <p className={`connection connection-${status.toLowerCase()}`}>
+            <span aria-hidden="true" />
+            {status}
+          </p>
+          <p className="network-stats" aria-label="Network status">
+            <span title="Reachable circuit relay addresses for this node">
+              {networkStats.relayAddresses} relay addresses
+            </span>
+            <span title="Connected peers">{networkStats.peers} peers</span>
+            <span title={`Peers subscribed to ${TOPIC}`}>
+              {networkStats.topicPeers} topic peers
+            </span>
+          </p>
+        </div>
       </header>
 
       <section

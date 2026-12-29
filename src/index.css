@@ -82,6 +82,24 @@ h1 {
   white-space: nowrap;
 }
 
+.connection-status {
+  text-align: right;
+}
+
+.network-stats {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin: 8px 0 0;
+  color: #778198;
+  font-size: 0.75rem;
+}
+
+.network-stats span {
+  white-space: nowrap;
+}
+
 .connection span {
   width: 8px;
   height: 8px;
