@@ -3,13 +3,48 @@ import { createHelia } from 'helia'
 import { Libp2pOptions } from './libp2p-config.js'
 import { IDBDatastore } from 'datastore-idb';
 import { IDBBlockstore } from 'blockstore-idb';
+import { CID } from 'multiformats/cid'
+import * as raw from 'multiformats/codecs/raw'
+import { sha256 } from 'multiformats/hashes/sha2'
 
 const TOPIC = '_messages._chatter'
 const DISCOVERY_TOPIC = '_peer-discovery._p2p._pubsub'
+const DISCOVERY_MARKER = '_chatter._peer-discovery._p2p._pubsub'
 const TOPIC_SUBSCRIBER_TAG = 'chatter-topic-subscriber'
 const TOPIC_SUBSCRIPTION_TIMEOUT = 5000
+const DISCOVERY_BLOCK_REQUEST_TIMEOUT = 15000
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
+
+async function requestOrPinDiscoveryBlock(helia) {
+  const block = textEncoder.encode(DISCOVERY_MARKER)
+  const cid = CID.createV1(raw.code, await sha256.digest(block))
+  let requestError
+
+  try {
+    let receivedBlock = false
+    for await (const _ of helia.blockstore.get(cid, {
+      signal: AbortSignal.timeout(DISCOVERY_BLOCK_REQUEST_TIMEOUT),
+    })) {
+      receivedBlock = true
+    }
+
+    if (!receivedBlock) {
+      throw new Error('The discovery marker block was not returned')
+    }
+    return
+  } catch (error) {
+    requestError = error
+  }
+
+  console.warn('Unable to fetch the discovery marker block; pinning it locally', requestError)
+  await helia.blockstore.put(cid, block)
+  if (!(await helia.pins.isPinned(cid))) {
+    for await (const _ of helia.pins.add(cid)) {
+      // Consume the pin operation to completion.
+    }
+  }
+}
 
 function App() {
   const [messages, setMessages] = useState([])
@@ -225,11 +260,12 @@ function App() {
           libp2p: Libp2pOptions,
           datastore,
           blockstore,
+          codecs: [raw],
         })
 
-        await helia.start()
         helia.libp2p.addEventListener('peer:discovery', handlePeerDiscovery)
-        
+        await helia.start()
+
         // allow serving blocks
         helia.libp2p.services.dht.setMode('server')
 
@@ -242,8 +278,6 @@ function App() {
         peerIdRef.current = helia.libp2p.peerId.toString()
         setPeerId(peerIdRef.current)
         canDial = true
-        const knownPeers = await helia.libp2p.peerStore.all()
-        knownPeers.forEach((peer) => queuePeerDial(peer.id))
         processDialQueue()
 
         pubsub = helia.libp2p.services.pubsub
@@ -263,6 +297,13 @@ function App() {
               )
             }
           })
+        })
+        void requestOrPinDiscoveryBlock(helia).catch((blockError) => {
+          if (!disposed) {
+            setError(
+              blockError instanceof Error ? blockError.message : String(blockError),
+            )
+          }
         })
 
         const updateNetworkStats = () => {
