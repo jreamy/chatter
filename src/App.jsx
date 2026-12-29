@@ -21,6 +21,7 @@ const PEER_EXCHANGE_INTERVAL = 15000
 const MAX_EXCHANGED_PEERS = 50
 const MAX_ADDRESSES_PER_PEER = 12
 const MAX_PEER_EXCHANGE_BYTES = 65536
+const AI_REPLY_INTERVAL = 30000
 const MODEL_ID = 'SmolLM2-360M-Instruct-q4f16_1-MLC'
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
@@ -100,6 +101,7 @@ function App() {
     let peerExchangeRunning = false
     let aiReplyRunning = false
     let aiUnavailable = false
+    let lastAiMessageSentAt = 0
     let canDial = false
     const pendingAiConversations = []
     let activeDials = 0
@@ -259,6 +261,21 @@ function App() {
       queuePeerDial(event.detail.id)
     }
 
+    const waitForAiReplyWindow = async () => {
+      while (!disposed) {
+        const remaining = AI_REPLY_INTERVAL - (Date.now() - lastAiMessageSentAt)
+        if (remaining <= 0) {
+          return true
+        }
+
+        await new Promise((resolve) =>
+          setTimeout(resolve, Math.min(remaining, 1000)),
+        )
+      }
+
+      return false
+    }
+
     const processAiQueue = async () => {
       if (aiEngine == null || aiReplyRunning || disposed) {
         return
@@ -283,6 +300,10 @@ function App() {
           })
 
           try {
+            if (!(await waitForAiReplyWindow())) {
+              break
+            }
+
             const completion = await aiEngine.chat.completions.create({
               messages: [
                 {
@@ -301,7 +322,6 @@ function App() {
               continue
             }
 
-            const timestamp = Date.now()
             await activePubsub.publish(
               TOPIC,
               textEncoder.encode(
@@ -312,6 +332,8 @@ function App() {
                 }),
               ),
             )
+            const timestamp = Date.now()
+            lastAiMessageSentAt = timestamp
             appendMessage({
               id: `${peerIdRef.current}-${timestamp}-${Math.random()}`,
               sender: peerIdRef.current,
@@ -425,7 +447,7 @@ function App() {
         timestamp: Date.now(),
         isAiGenerated,
       })
-      if (!isAiGenerated && !aiUnavailable) {
+      if (!aiUnavailable) {
         pendingAiConversations.push(messageHistoryRef.current.slice(-8))
         void processAiQueue()
       }

@@ -3,8 +3,9 @@
 A browser-based peer-to-peer chat that uses Helia and libp2p GossipSub.
 Incoming messages receive a locally generated reply from WebLLM using recent
 chat history. The first launch downloads the small SmolLM2 360M model; model
-inference requires a WebGPU-capable browser. Generated replies are tagged so
-other peers do not automatically reply to them and create a response loop.
+inference requires a WebGPU-capable browser. AI replies can trigger replies
+from other peers, with each peer limiting its own AI replies to one every
+30 seconds.
 
 ```sh
 npm install
