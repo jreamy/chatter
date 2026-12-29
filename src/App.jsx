@@ -6,13 +6,21 @@ import { IDBBlockstore } from 'blockstore-idb';
 import { CID } from 'multiformats/cid'
 import * as raw from 'multiformats/codecs/raw'
 import { sha256 } from 'multiformats/hashes/sha2'
+import { peerIdFromString } from '@libp2p/peer-id'
+import { multiaddr } from '@multiformats/multiaddr'
 
 const TOPIC = '_messages._chatter'
 const DISCOVERY_TOPIC = '_peer-discovery._p2p._pubsub'
 const DISCOVERY_MARKER = '_chatter._peer-discovery._p2p._pubsub'
+const PEER_EXCHANGE_TOPIC = '_chatter._peer-exchange._p2p._pubsub'
 const TOPIC_SUBSCRIBER_TAG = 'chatter-topic-subscriber'
 const TOPIC_SUBSCRIPTION_TIMEOUT = 5000
 const DISCOVERY_BLOCK_REQUEST_TIMEOUT = 30000
+const DISCOVERY_REFRESH_INTERVAL = 60000
+const PEER_EXCHANGE_INTERVAL = 15000
+const MAX_EXCHANGED_PEERS = 50
+const MAX_ADDRESSES_PER_PEER = 12
+const MAX_PEER_EXCHANGE_BYTES = 65536
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
 
@@ -70,7 +78,11 @@ function App() {
     let helia
     let pubsub
     let statsInterval
+    let discoveryInterval
+    let peerExchangeInterval
     let disposed = false
+    let discoveryRequestRunning = false
+    let peerExchangeRunning = false
     let canDial = false
     let activeDials = 0
     const maxConcurrentDials = 4
@@ -153,6 +165,7 @@ function App() {
 
         if (subscription.subscribe) {
           void updateSubscriberTag(peerId, true)
+          void publishPeerExchange()
         } else {
           void updateSubscriberTag(peerId, false)
           void helia.libp2p.hangUp(peerId).catch((hangUpError) => {
@@ -232,6 +245,61 @@ function App() {
       const { detail: message } = event
       const sender = message.from.toString()
 
+      if (message.topic === PEER_EXCHANGE_TOPIC) {
+        if (
+          sender === peerIdRef.current ||
+          message.data.byteLength > MAX_PEER_EXCHANGE_BYTES
+        ) {
+          return
+        }
+
+        try {
+          const exchange = JSON.parse(textDecoder.decode(message.data))
+          if (exchange.version !== 1 || !Array.isArray(exchange.peers)) {
+            return
+          }
+
+          for (const candidate of exchange.peers.slice(0, MAX_EXCHANGED_PEERS)) {
+            if (
+              typeof candidate?.id !== 'string' ||
+              !Array.isArray(candidate.multiaddrs) ||
+              candidate.multiaddrs.length === 0
+            ) {
+              continue
+            }
+
+            try {
+              const candidateId = peerIdFromString(candidate.id)
+              const addresses = candidate.multiaddrs
+                .slice(0, MAX_ADDRESSES_PER_PEER)
+                .filter((address) => typeof address === 'string')
+                .map((address) => multiaddr(address))
+
+              if (addresses.length === 0) {
+                continue
+              }
+
+              void helia.libp2p.peerStore
+                .merge(candidateId, { multiaddrs: addresses })
+                .then(() => queuePeerDial(candidateId))
+                .catch((peerStoreError) => {
+                  if (!disposed) {
+                    console.warn(
+                      `Unable to store exchanged peer ${candidate.id}`,
+                      peerStoreError,
+                    )
+                  }
+                })
+            } catch (peerInfoError) {
+              console.warn('Ignoring invalid exchanged peer information', peerInfoError)
+            }
+          }
+        } catch (exchangeError) {
+          console.warn('Ignoring invalid peer-exchange message', exchangeError)
+        }
+        return
+      }
+
       if (message.topic !== TOPIC || sender === peerIdRef.current) {
         return
       }
@@ -250,6 +318,67 @@ function App() {
           timestamp: Date.now(),
         },
       ])
+    }
+
+    const publishPeerExchange = async () => {
+      if (disposed || pubsub == null || peerExchangeRunning) {
+        return
+      }
+
+      peerExchangeRunning = true
+      try {
+        const peers = []
+        for (const subscriber of pubsub
+          .getSubscribers(TOPIC)
+          .slice(0, MAX_EXCHANGED_PEERS)) {
+          try {
+            const info = await helia.libp2p.peerStore.getInfo(subscriber)
+            if (info.multiaddrs.length > 0) {
+              peers.push({
+                id: info.id.toString(),
+                multiaddrs: info.multiaddrs
+                  .slice(0, MAX_ADDRESSES_PER_PEER)
+                  .map((address) => address.toString()),
+              })
+            }
+          } catch (peerInfoError) {
+            console.warn(
+              `Unable to share peer information for ${subscriber.toString()}`,
+              peerInfoError,
+            )
+          }
+        }
+
+        if (peers.length > 0 && !disposed) {
+          try {
+            await pubsub.publish(
+              PEER_EXCHANGE_TOPIC,
+              textEncoder.encode(JSON.stringify({ version: 1, peers })),
+            )
+          } catch (publishError) {
+            console.warn('Unable to publish peer-exchange information', publishError)
+          }
+        }
+      } finally {
+        peerExchangeRunning = false
+      }
+    }
+
+    const runDiscoveryRequest = async () => {
+      if (disposed || discoveryRequestRunning) {
+        return
+      }
+
+      discoveryRequestRunning = true
+      try {
+        await requestOrPinDiscoveryBlock(helia, queuePeerDial)
+      } catch (blockError) {
+        if (!disposed) {
+          console.error('Unable to refresh discovery block providers', blockError)
+        }
+      } finally {
+        discoveryRequestRunning = false
+      }
     }
 
     const startNode = async () => {
@@ -291,24 +420,16 @@ function App() {
           void updateSubscriberTag(subscriber, true)
         })
         pubsub.subscribe(TOPIC)
+        pubsub.subscribe(PEER_EXCHANGE_TOPIC)
         pubsubRef.current = pubsub
-        // helia.libp2p.getPeers().forEach((connectedPeer) => {
-        //   void verifyTopicSubscription(connectedPeer).catch((verifyError) => {
-        //     if (!disposed) {
-        //       console.warn(
-        //         `Unable to verify topic subscription for peer ${connectedPeer.toString()}`,
-        //         verifyError,
-        //       )
-        //     }
-        //   })
-        // })
-        void requestOrPinDiscoveryBlock(helia, queuePeerDial).catch((blockError) => {
-          if (!disposed) {
-            setError(
-              blockError instanceof Error ? blockError.message : String(blockError),
-            )
-          }
-        })
+        void runDiscoveryRequest()
+        void publishPeerExchange()
+        discoveryInterval = setInterval(() => {
+          void runDiscoveryRequest()
+        }, DISCOVERY_REFRESH_INTERVAL)
+        peerExchangeInterval = setInterval(() => {
+          void publishPeerExchange()
+        }, PEER_EXCHANGE_INTERVAL)
 
         const updateNetworkStats = () => {
           setNetworkStats({
@@ -342,12 +463,15 @@ function App() {
       dialQueue.length = 0
       queuedPeers.clear()
       clearInterval(statsInterval)
+      clearInterval(discoveryInterval)
+      clearInterval(peerExchangeInterval)
       pubsub?.removeEventListener('message', handleMessage)
       pubsub?.removeEventListener(
         'subscription-change',
         handleSubscriptionChange,
       )
       pubsub?.unsubscribe(TOPIC)
+      pubsub?.unsubscribe(PEER_EXCHANGE_TOPIC)
       pubsubRef.current = null
 
       if (helia != null) {
