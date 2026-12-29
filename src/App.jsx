@@ -6,6 +6,8 @@ import { IDBBlockstore } from 'blockstore-idb';
 
 const TOPIC = '_messages._chatter'
 const DISCOVERY_TOPIC = '_chatter._peer-discovery._p2p._pubsub'
+const TOPIC_SUBSCRIBER_TAG = 'chatter-topic-subscriber'
+const TOPIC_SUBSCRIPTION_TIMEOUT = 5000
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
 
@@ -36,6 +38,95 @@ function App() {
     const dialQueue = []
     const queuedPeers = new Set()
     const dialingPeers = new Set()
+    const subscriptionChecks = new Map()
+
+    const updateSubscriberTag = async (peerId, subscribed) => {
+      try {
+        await helia.libp2p.peerStore.merge(peerId, {
+          tags: {
+            [TOPIC_SUBSCRIBER_TAG]: subscribed ? { value: 100 } : undefined,
+          },
+        })
+      } catch (tagError) {
+        console.error(`Unable to update topic tag for ${peerId.toString()}`, tagError)
+      }
+    }
+
+    const waitForTopicSubscription = async (peerId) => {
+      const deadline = Date.now() + TOPIC_SUBSCRIPTION_TIMEOUT
+      const peerIdString = peerId.toString()
+
+      while (!disposed && Date.now() < deadline) {
+        if (
+          pubsub
+            ?.getSubscribers(TOPIC)
+            .some((subscriber) => subscriber.toString() === peerIdString)
+        ) {
+          return true
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, 250))
+      }
+
+      return false
+    }
+
+    const verifyTopicSubscription = (peerId) => {
+      const peerIdString = peerId.toString()
+      const currentCheck = subscriptionChecks.get(peerIdString)
+      if (currentCheck != null) {
+        return currentCheck
+      }
+
+      const check = (async () => {
+        const subscribed = await waitForTopicSubscription(peerId)
+        if (disposed) {
+          return subscribed
+        }
+
+        if (subscribed) {
+          await updateSubscriberTag(peerId, true)
+          return true
+        }
+
+        await updateSubscriberTag(peerId, false)
+        if (helia.libp2p.getConnections(peerId).length > 0) {
+          await helia.libp2p.hangUp(peerId)
+        }
+        return false
+      })()
+
+      subscriptionChecks.set(peerIdString, check)
+      void check.then(
+        () => subscriptionChecks.delete(peerIdString),
+        () => subscriptionChecks.delete(peerIdString),
+      )
+      return check
+    }
+
+    const handleSubscriptionChange = (event) => {
+      const { peerId, subscriptions } = event.detail
+
+      for (const subscription of subscriptions) {
+        if (subscription.topic !== TOPIC) {
+          continue
+        }
+
+        if (subscription.subscribe) {
+          void updateSubscriberTag(peerId, true)
+        } else {
+          void updateSubscriberTag(peerId, false)
+          void helia.libp2p.hangUp(peerId).catch((hangUpError) => {
+            if (!disposed) {
+              console.warn(
+                `Unable to disconnect non-subscriber ${peerId.toString()}`,
+                hangUpError,
+              )
+            }
+          })
+        }
+      }
+    }
 
     const processDialQueue = () => {
       if (!canDial || disposed || helia == null) {
@@ -59,9 +150,13 @@ function App() {
         activeDials += 1
         void helia.libp2p
           .dial(peerId)
+          .then(() => verifyTopicSubscription(peerId))
           .catch((dialError) => {
             if (!disposed) {
-              console.warn(`Unable to connect to peer ${peerIdString}`, dialError)
+              console.warn(
+                `Unable to connect to or verify topic subscription for peer ${peerIdString}`,
+                dialError,
+              )
             }
           })
           .finally(() => {
@@ -149,8 +244,22 @@ function App() {
 
         pubsub = helia.libp2p.services.pubsub
         pubsub.addEventListener('message', handleMessage)
+        pubsub.addEventListener('subscription-change', handleSubscriptionChange)
+        pubsub.getSubscribers(TOPIC).forEach((subscriber) => {
+          void updateSubscriberTag(subscriber, true)
+        })
         pubsub.subscribe(TOPIC)
         pubsubRef.current = pubsub
+        helia.libp2p.getPeers().forEach((connectedPeer) => {
+          void verifyTopicSubscription(connectedPeer).catch((verifyError) => {
+            if (!disposed) {
+              console.warn(
+                `Unable to verify topic subscription for peer ${connectedPeer.toString()}`,
+                verifyError,
+              )
+            }
+          })
+        })
 
         const updateNetworkStats = () => {
           setNetworkStats({
@@ -185,6 +294,10 @@ function App() {
       queuedPeers.clear()
       clearInterval(statsInterval)
       pubsub?.removeEventListener('message', handleMessage)
+      pubsub?.removeEventListener(
+        'subscription-change',
+        handleSubscriptionChange,
+      )
       pubsub?.unsubscribe(TOPIC)
       pubsubRef.current = null
 
