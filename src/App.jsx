@@ -30,6 +30,69 @@ function App() {
     let pubsub
     let statsInterval
     let disposed = false
+    let canDial = false
+    let activeDials = 0
+    const maxConcurrentDials = 4
+    const dialQueue = []
+    const queuedPeers = new Set()
+    const dialingPeers = new Set()
+
+    const processDialQueue = () => {
+      if (!canDial || disposed || helia == null) {
+        return
+      }
+
+      while (activeDials < maxConcurrentDials && dialQueue.length > 0) {
+        const peerId = dialQueue.shift()
+        const peerIdString = peerId.toString()
+        queuedPeers.delete(peerIdString)
+
+        if (
+          peerIdString === peerIdRef.current ||
+          dialingPeers.has(peerIdString) ||
+          helia.libp2p.getConnections(peerId).length > 0
+        ) {
+          continue
+        }
+
+        dialingPeers.add(peerIdString)
+        activeDials += 1
+        void helia.libp2p
+          .dial(peerId)
+          .catch((dialError) => {
+            if (!disposed) {
+              console.warn(`Unable to connect to peer ${peerIdString}`, dialError)
+            }
+          })
+          .finally(() => {
+            dialingPeers.delete(peerIdString)
+            activeDials -= 1
+            processDialQueue()
+          })
+      }
+    }
+
+    const queuePeerDial = (peerId) => {
+      const peerIdString = peerId.toString()
+
+      if (
+        disposed ||
+        peerIdString === peerIdRef.current ||
+        queuedPeers.has(peerIdString) ||
+        dialingPeers.has(peerIdString) ||
+        helia?.libp2p.getConnections(peerId).length > 0
+      ) {
+        return
+      }
+
+      queuedPeers.add(peerIdString)
+      dialQueue.push(peerId)
+      processDialQueue()
+    }
+
+    const handlePeerDiscovery = (event) => {
+      queuePeerDial(event.detail.id)
+    }
 
     const handleMessage = (event) => {
       const { detail: message } = event
@@ -57,28 +120,34 @@ function App() {
 
     const startNode = async () => {
       try {
-        const datastore = new IDBDatastore("datastore");
-        const blockstore = new IDBBlockstore("./blockstore");
+        const datastore = new IDBDatastore('datastore')
+        const blockstore = new IDBBlockstore('./blockstore')
 
-        await datastore.open();
-        await blockstore.open();
+        await datastore.open()
+        await blockstore.open()
 
-        helia = await createHelia({ 
+        helia = await createHelia({
           libp2p: Libp2pOptions,
-
           datastore,
-          blockstore
+          blockstore,
         })
+        helia.libp2p.addEventListener('peer:discovery', handlePeerDiscovery)
         await helia.start()
 
         if (disposed) {
+          helia.libp2p.removeEventListener('peer:discovery', handlePeerDiscovery)
           await helia.stop()
           return
         }
 
-        pubsub = helia.libp2p.services.pubsub
         peerIdRef.current = helia.libp2p.peerId.toString()
         setPeerId(peerIdRef.current)
+        canDial = true
+        const knownPeers = await helia.libp2p.peerStore.all()
+        knownPeers.forEach((peer) => queuePeerDial(peer.id))
+        processDialQueue()
+
+        pubsub = helia.libp2p.services.pubsub
         pubsub.addEventListener('message', handleMessage)
         pubsub.subscribe(TOPIC)
         pubsubRef.current = pubsub
@@ -112,12 +181,15 @@ function App() {
 
     return () => {
       disposed = true
+      dialQueue.length = 0
+      queuedPeers.clear()
       clearInterval(statsInterval)
       pubsub?.removeEventListener('message', handleMessage)
       pubsub?.unsubscribe(TOPIC)
       pubsubRef.current = null
 
       if (helia != null) {
+        helia.libp2p.removeEventListener('peer:discovery', handlePeerDiscovery)
         void helia.stop().catch((stopError) => {
           console.error('Unable to stop the Helia node', stopError)
         })
