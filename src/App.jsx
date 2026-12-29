@@ -5,7 +5,7 @@ import { IDBDatastore } from 'datastore-idb';
 import { IDBBlockstore } from 'blockstore-idb';
 
 const TOPIC = '_messages._chatter'
-const DISCOVERY_TOPIC = '_chatter._peer-discovery._p2p._pubsub'
+const DISCOVERY_TOPIC = '_peer-discovery._p2p._pubsub'
 const TOPIC_SUBSCRIBER_TAG = 'chatter-topic-subscriber'
 const TOPIC_SUBSCRIPTION_TIMEOUT = 5000
 const textEncoder = new TextEncoder()
@@ -226,8 +226,12 @@ function App() {
           datastore,
           blockstore,
         })
-        helia.libp2p.addEventListener('peer:discovery', handlePeerDiscovery)
+
         await helia.start()
+        helia.libp2p.addEventListener('peer:discovery', handlePeerDiscovery)
+        
+        // allow serving blocks
+        helia.libp2p.services.dht.setMode('server')
 
         if (disposed) {
           helia.libp2p.removeEventListener('peer:discovery', handlePeerDiscovery)
