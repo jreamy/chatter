@@ -24,10 +24,9 @@ const MAX_PEER_EXCHANGE_BYTES = 65536
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
 
-async function requestOrPinDiscoveryBlock(helia, queuePeerDial) {
+async function pinDiscoveryBlock(helia) {
   const block = textEncoder.encode(DISCOVERY_MARKER)
   const cid = CID.createV1(raw.code, await sha256.digest(block))
-  let requestError
 
   await helia.blockstore.put(cid, block)
   if (!(await helia.pins.isPinned(cid))) {
@@ -37,6 +36,12 @@ async function requestOrPinDiscoveryBlock(helia, queuePeerDial) {
   }
   await helia.routing.provide(cid)
   console.log(`pinned: ${cid}`)
+}
+
+async function requestDiscoveryBlock(helia, queuePeerDial) {
+  const block = textEncoder.encode(DISCOVERY_MARKER)
+  const cid = CID.createV1(raw.code, await sha256.digest(block))
+  let requestError
 
   try {
     let receivedBlock = false
@@ -371,7 +376,7 @@ function App() {
 
       discoveryRequestRunning = true
       try {
-        await requestOrPinDiscoveryBlock(helia, queuePeerDial)
+        await requestDiscoveryBlock(helia, queuePeerDial)
       } catch (blockError) {
         if (!disposed) {
           console.error('Unable to refresh discovery block providers', blockError)
@@ -422,6 +427,7 @@ function App() {
         pubsub.subscribe(TOPIC)
         pubsub.subscribe(PEER_EXCHANGE_TOPIC)
         pubsubRef.current = pubsub
+        void pinDiscoveryBlock(helia)
         void runDiscoveryRequest()
         void publishPeerExchange()
         discoveryInterval = setInterval(() => {
