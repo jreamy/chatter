@@ -58,9 +58,9 @@ export const Libp2pOptions = {
     pubsubPeerDiscovery({
       interval: 10000,
       topics: [
-        `_chatter._peer-discovery._p2p._pubsub`,
-        "_peer-discovery._p2p._pubsub",
-      ],
+        '_chatter._peer-discovery._p2p._pubsub',
+        '_peer-discovery._p2p._pubsub',
+      ]
     }),
   ],
   services: {
