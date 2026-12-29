@@ -12,7 +12,7 @@ const DISCOVERY_TOPIC = '_peer-discovery._p2p._pubsub'
 const DISCOVERY_MARKER = '_chatter._peer-discovery._p2p._pubsub'
 const TOPIC_SUBSCRIBER_TAG = 'chatter-topic-subscriber'
 const TOPIC_SUBSCRIPTION_TIMEOUT = 5000
-const DISCOVERY_BLOCK_REQUEST_TIMEOUT = 15000
+const DISCOVERY_BLOCK_REQUEST_TIMEOUT = 30000
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
 
@@ -23,7 +23,7 @@ async function requestOrPinDiscoveryBlock(helia) {
 
   try {
     let receivedBlock = false
-    for await (const _ of helia.blockstore.get(cid, {
+    for await (const _ of helia.libp2p.contentRouting.findProviders(cid, {
       signal: AbortSignal.timeout(DISCOVERY_BLOCK_REQUEST_TIMEOUT),
     })) {
       receivedBlock = true
@@ -44,6 +44,8 @@ async function requestOrPinDiscoveryBlock(helia) {
       // Consume the pin operation to completion.
     }
   }
+  await helia.routing.provide(cid)
+  console.log(`pinned: ${cid}`)
 }
 
 function App() {
@@ -263,8 +265,8 @@ function App() {
           codecs: [raw],
         })
 
-        helia.libp2p.addEventListener('peer:discovery', handlePeerDiscovery)
         await helia.start()
+        helia.libp2p.addEventListener('peer:discovery', handlePeerDiscovery)
 
         // allow serving blocks
         helia.libp2p.services.dht.setMode('server')
@@ -288,16 +290,16 @@ function App() {
         })
         pubsub.subscribe(TOPIC)
         pubsubRef.current = pubsub
-        helia.libp2p.getPeers().forEach((connectedPeer) => {
-          void verifyTopicSubscription(connectedPeer).catch((verifyError) => {
-            if (!disposed) {
-              console.warn(
-                `Unable to verify topic subscription for peer ${connectedPeer.toString()}`,
-                verifyError,
-              )
-            }
-          })
-        })
+        // helia.libp2p.getPeers().forEach((connectedPeer) => {
+        //   void verifyTopicSubscription(connectedPeer).catch((verifyError) => {
+        //     if (!disposed) {
+        //       console.warn(
+        //         `Unable to verify topic subscription for peer ${connectedPeer.toString()}`,
+        //         verifyError,
+        //       )
+        //     }
+        //   })
+        // })
         void requestOrPinDiscoveryBlock(helia).catch((blockError) => {
           if (!disposed) {
             setError(
