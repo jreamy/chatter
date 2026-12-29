@@ -78,7 +78,9 @@ function App() {
   const [error, setError] = useState('')
   const [ready, setReady] = useState(false)
   const [peerId, setPeerId] = useState('')
+  const [showScrollButton, setShowScrollButton] = useState(false)
   const messagesRef = useRef(null)
+  const isAtBottomRef = useRef(true)
   const messageHistoryRef = useRef([])
   const pubsubRef = useRef(null)
   const peerIdRef = useRef('')
@@ -87,6 +89,29 @@ function App() {
     const history = [...messageHistoryRef.current, message]
     messageHistoryRef.current = history
     setMessages(history)
+  }
+
+  const updateMessageScrollState = () => {
+    const element = messagesRef.current
+    if (element == null) {
+      return
+    }
+
+    const atBottom =
+      element.scrollHeight - element.scrollTop - element.clientHeight <= 32
+    isAtBottomRef.current = atBottom
+    setShowScrollButton(!atBottom)
+  }
+
+  const scrollToLatestMessage = () => {
+    const element = messagesRef.current
+    if (element == null) {
+      return
+    }
+
+    isAtBottomRef.current = true
+    setShowScrollButton(false)
+    element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
   }
 
   useEffect(() => {
@@ -661,9 +686,10 @@ function App() {
 
   useEffect(() => {
     const messagesElement = messagesRef.current
-    if (messagesElement != null) {
+    if (messagesElement != null && isAtBottomRef.current) {
       messagesElement.scrollTop = messagesElement.scrollHeight
     }
+    updateMessageScrollState()
   }, [messages])
 
   const sendMessage = async (event) => {
@@ -719,41 +745,53 @@ function App() {
         </div>
       </header>
 
-      <section
-        className="messages"
-        ref={messagesRef}
-        aria-label="Messages"
-        aria-live="polite"
-      >
-        {messages.length === 0 ? (
-          <p className="empty-state">No messages yet. Start the conversation.</p>
-        ) : (
-          messages.map((message) => (
-            <article
-              className={`message ${
-                message.sender === peerId ? 'message-own' : ''
-              }`}
-              key={message.id}
-            >
-              <div className="message-meta">
-                <span>
-                  {message.sender === peerId
-                    ? message.isAiGenerated
-                      ? 'You (AI)'
-                      : 'You'
-                    : `${message.sender.slice(0, 12)}…${
-                        message.isAiGenerated ? ' (AI)' : ''
-                      }`}
-                </span>
-                <time dateTime={new Date(message.timestamp).toISOString()}>
-                  {new Date(message.timestamp).toLocaleTimeString()}
-                </time>
-              </div>
-              <p>{message.text}</p>
-            </article>
-          ))
+      <div className="messages-container">
+        <section
+          className="messages"
+          ref={messagesRef}
+          onScroll={updateMessageScrollState}
+          aria-label="Messages"
+          aria-live="polite"
+        >
+          {messages.length === 0 ? (
+            <p className="empty-state">No messages yet. Start the conversation.</p>
+          ) : (
+            messages.map((message) => (
+              <article
+                className={`message ${
+                  message.sender === peerId ? 'message-own' : ''
+                }`}
+                key={message.id}
+              >
+                <div className="message-meta">
+                  <span>
+                    {message.sender === peerId
+                      ? message.isAiGenerated
+                        ? 'You (AI)'
+                        : 'You'
+                      : `${message.sender.slice(0, 12)}…${
+                          message.isAiGenerated ? ' (AI)' : ''
+                        }`}
+                  </span>
+                  <time dateTime={new Date(message.timestamp).toISOString()}>
+                    {new Date(message.timestamp).toLocaleTimeString()}
+                  </time>
+                </div>
+                <p>{message.text}</p>
+              </article>
+            ))
+          )}
+        </section>
+        {showScrollButton && (
+          <button
+            type="button"
+            className="scroll-to-latest"
+            onClick={scrollToLatestMessage}
+          >
+            Scroll to latest
+          </button>
         )}
-      </section>
+      </div>
 
       <form className="composer" onSubmit={sendMessage}>
         <label className="visually-hidden" htmlFor="message">
