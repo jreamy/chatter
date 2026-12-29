@@ -1,7 +1,198 @@
+import { useEffect, useRef, useState } from 'react'
+import { createHelia } from 'helia'
+import { Libp2pOptions } from './libp2p-config.js'
+
+const TOPIC = '_messages._chatter'
+const textEncoder = new TextEncoder()
+const textDecoder = new TextDecoder()
+
 function App() {
+  const [messages, setMessages] = useState([])
+  const [draft, setDraft] = useState('')
+  const [status, setStatus] = useState('Starting')
+  const [error, setError] = useState('')
+  const [ready, setReady] = useState(false)
+  const [peerId, setPeerId] = useState('')
+  const messagesRef = useRef(null)
+  const pubsubRef = useRef(null)
+  const peerIdRef = useRef('')
+
+  useEffect(() => {
+    let helia
+    let pubsub
+    let disposed = false
+
+    const handleMessage = (event) => {
+      const { detail: message } = event
+      const sender = message.from.toString()
+
+      if (message.topic !== TOPIC || sender === peerIdRef.current) {
+        return
+      }
+
+      const text = textDecoder.decode(message.data).trim()
+      if (!text) {
+        return
+      }
+
+      setMessages((current) => [
+        ...current,
+        {
+          id: `${sender}-${Date.now()}-${Math.random()}`,
+          sender,
+          text,
+          timestamp: Date.now(),
+        },
+      ])
+    }
+
+    const startNode = async () => {
+      try {
+        helia = await createHelia({ libp2p: Libp2pOptions })
+        await helia.start()
+
+        if (disposed) {
+          await helia.stop()
+          return
+        }
+
+        pubsub = helia.libp2p.services.pubsub
+        peerIdRef.current = helia.libp2p.peerId.toString()
+        setPeerId(peerIdRef.current)
+        pubsub.addEventListener('message', handleMessage)
+        pubsub.subscribe(TOPIC)
+        pubsubRef.current = pubsub
+        setStatus('Connected')
+        setReady(true)
+      } catch (startError) {
+        if (!disposed) {
+          setStatus('Disconnected')
+          setError(
+            startError instanceof Error ? startError.message : String(startError),
+          )
+        }
+      }
+    }
+
+    void startNode()
+
+    return () => {
+      disposed = true
+      pubsub?.removeEventListener('message', handleMessage)
+      pubsub?.unsubscribe(TOPIC)
+      pubsubRef.current = null
+
+      if (helia != null) {
+        void helia.stop().catch((stopError) => {
+          console.error('Unable to stop the Helia node', stopError)
+        })
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    const messagesElement = messagesRef.current
+    if (messagesElement != null) {
+      messagesElement.scrollTop = messagesElement.scrollHeight
+    }
+  }, [messages])
+
+  const sendMessage = async (event) => {
+    event.preventDefault()
+    const text = draft.trim()
+    const pubsub = pubsubRef.current
+
+    if (!text || pubsub == null) {
+      return
+    }
+
+    try {
+      await pubsub.publish(TOPIC, textEncoder.encode(text))
+      const timestamp = Date.now()
+      setMessages((current) => [
+        ...current,
+        {
+          id: `${peerIdRef.current}-${timestamp}-${Math.random()}`,
+          sender: peerIdRef.current,
+          text,
+          timestamp,
+        },
+      ])
+      setDraft('')
+      setError('')
+    } catch (publishError) {
+      setError(
+        publishError instanceof Error ? publishError.message : String(publishError),
+      )
+    }
+  }
+
   return (
-    <main>
-      <h1>Chatter</h1>
+    <main className="chat">
+      <header className="chat-header">
+        <div>
+          <p className="eyebrow">Peer-to-peer room</p>
+          <h1>Chatter</h1>
+          <p className="topic">Topic: {TOPIC}</p>
+        </div>
+        <p className={`connection connection-${status.toLowerCase()}`}>
+          <span aria-hidden="true" />
+          {status}
+        </p>
+      </header>
+
+      <section
+        className="messages"
+        ref={messagesRef}
+        aria-label="Messages"
+        aria-live="polite"
+      >
+        {messages.length === 0 ? (
+          <p className="empty-state">No messages yet. Start the conversation.</p>
+        ) : (
+          messages.map((message) => (
+            <article
+              className={`message ${
+                message.sender === peerId ? 'message-own' : ''
+              }`}
+              key={message.id}
+            >
+              <div className="message-meta">
+                <span>
+                  {message.sender === peerId
+                    ? 'You'
+                    : `${message.sender.slice(0, 12)}…`}
+                </span>
+                <time dateTime={new Date(message.timestamp).toISOString()}>
+                  {new Date(message.timestamp).toLocaleTimeString()}
+                </time>
+              </div>
+              <p>{message.text}</p>
+            </article>
+          ))
+        )}
+      </section>
+
+      <form className="composer" onSubmit={sendMessage}>
+        <label className="visually-hidden" htmlFor="message">
+          Write a message
+        </label>
+        <input
+          id="message"
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          placeholder="Write a message…"
+          autoComplete="off"
+          disabled={!ready}
+        />
+        <button type="submit" disabled={!ready || !draft.trim()}>
+          Send
+        </button>
+      </form>
+
+      <p className="status-message" role="status">
+        {error}
+      </p>
     </main>
   )
 }
