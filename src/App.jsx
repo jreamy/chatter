@@ -5,6 +5,7 @@ import { IDBDatastore } from 'datastore-idb';
 import { IDBBlockstore } from 'blockstore-idb';
 
 const TOPIC = '_messages._chatter'
+const DISCOVERY_TOPIC = '_chatter._peer-discovery._p2p._pubsub'
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
 
@@ -89,7 +90,7 @@ function App() {
               .filter((address) => address.toString().includes('/p2p-circuit'))
               .length,
             peers: helia.libp2p.getPeers().length,
-            topicPeers: pubsub.getSubscribers(TOPIC).length,
+            topicPeers: pubsub.getSubscribers(DISCOVERY_TOPIC).length,
           })
         }
 

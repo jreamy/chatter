@@ -78,7 +78,7 @@ export const Libp2pOptions = {
     }),
     identify: identify({
       runOnLimitedConnection: false,
-      maxMessageSize: 32768,
+      maxMessageSize: 327680,
       timeout: 10000,
     }),
     identifyPush: identifyPush(),
