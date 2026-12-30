@@ -1,4 +1,3 @@
-import { createHelia } from 'helia'
 import { IDBDatastore } from 'datastore-idb'
 import { IDBBlockstore } from 'blockstore-idb'
 import { CID } from 'multiformats/cid'
@@ -6,7 +5,7 @@ import * as raw from 'multiformats/codecs/raw'
 import { sha256 } from 'multiformats/hashes/sha2'
 import { peerIdFromString } from '@libp2p/peer-id'
 import { multiaddr } from '@multiformats/multiaddr'
-import { Libp2pOptions } from './libp2p-config.js'
+import { createHeliaNode } from './helia-factory.js'
 
 const TOPIC = '_messages._chatter'
 const DISCOVERY_TOPIC = '_peer-discovery._p2p._pubsub'
@@ -23,6 +22,7 @@ const MAX_PEER_EXCHANGE_BYTES = 65536
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
 
+function setupWorker() {
 let helia
 let pubsub
 let disposed = false
@@ -392,11 +392,9 @@ async function startNode() {
       return
     }
 
-    helia = await createHelia({
-      libp2p: Libp2pOptions,
+    helia = await createHeliaNode({
       datastore,
       blockstore,
-      codecs: [raw],
     })
     if (disposed) {
       await helia.stop()
@@ -497,3 +495,6 @@ self.addEventListener('message', (event) => {
 
 emit({ type: 'status', status: 'Starting' })
 void startNode()
+}
+
+setupWorker()
