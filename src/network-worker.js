@@ -125,7 +125,7 @@ function updateNetworkStats() {
         .getMultiaddrs()
         .filter((address) => address.toString().includes('/p2p-circuit')).length,
       peers: helia.libp2p.getPeers().length,
-      topicPeers: pubsub.getSubscribers(DISCOVERY_TOPIC).length,
+      topicPeers: pubsub.getSubscribers(TOPIC).length,
     },
   })
 }

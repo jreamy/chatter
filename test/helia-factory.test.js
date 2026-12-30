@@ -74,12 +74,18 @@ test('factory-created Helia nodes exchange GossipSub messages', async () => {
   const subscriberAddress = subscriber.libp2p.getMultiaddrs()[0]
   await publisher.libp2p.dial(subscriberAddress)
 
+  const publisherSeesSubscriber = () =>
+    publisherPubsub
+      .getSubscribers(TOPIC)
+      .some((peerId) => peerId.toString() === subscriber.libp2p.peerId.toString())
+  const subscriberSeesPublisher = () =>
+    subscriberPubsub
+      .getSubscribers(TOPIC)
+      .some((peerId) => peerId.toString() === publisher.libp2p.peerId.toString())
+
   await waitFor(
-    () =>
-      publisherPubsub
-        .getSubscribers(TOPIC)
-        .some((peerId) => peerId.toString() === subscriber.libp2p.peerId.toString()),
-    'the remote GossipSub subscription',
+    () => publisherSeesSubscriber() && subscriberSeesPublisher(),
+    'both peers to recognize each other as GossipSub subscribers',
   )
 
   const expectedText = 'message sent through GossipSub'
