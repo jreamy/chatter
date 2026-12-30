@@ -1,16 +1,17 @@
-import { IDBDatastore } from 'datastore-idb'
-import { IDBBlockstore } from 'blockstore-idb'
 import { CID } from 'multiformats/cid'
 import * as raw from 'multiformats/codecs/raw'
 import { sha256 } from 'multiformats/hashes/sha2'
 import { peerIdFromString } from '@libp2p/peer-id'
 import { multiaddr } from '@multiformats/multiaddr'
-import { createHeliaNode } from './helia-factory.js'
+import { Libp2pOptions } from './libp2p-config.js'
+import {
+  CHAT_TOPIC as TOPIC,
+  createHeliaNode,
+  PEER_EXCHANGE_TOPIC,
+} from './helia-factory.js'
 
-const TOPIC = '_messages._chatter'
 const DISCOVERY_TOPIC = '_peer-discovery._p2p._pubsub'
 const DISCOVERY_MARKER = '_chatter._peer-discovery._p2p._pubsub'
-const PEER_EXCHANGE_TOPIC = '_chatter._peer-exchange._p2p._pubsub'
 const TOPIC_SUBSCRIBER_TAG = 'chatter-topic-subscriber'
 const TOPIC_SUBSCRIPTION_TIMEOUT = 5000
 const DISCOVERY_BLOCK_REQUEST_TIMEOUT = 30000
@@ -379,35 +380,13 @@ function updateNetworkStats() {
 
 async function startNode() {
   try {
-    const datastore = new IDBDatastore('datastore')
-    const blockstore = new IDBBlockstore('./blockstore')
-    await datastore.open()
-    if (disposed) {
-      self.close()
-      return
-    }
-    await blockstore.open()
-    if (disposed) {
-      self.close()
-      return
-    }
-
-    helia = await createHeliaNode({
-      datastore,
-      blockstore,
-    })
+    helia = await createHeliaNode(Libp2pOptions)
     if (disposed) {
       await helia.stop()
       self.close()
       return
     }
-    await helia.start()
-    if (disposed) {
-      self.close()
-      return
-    }
     helia.libp2p.addEventListener('peer:discovery', handlePeerDiscovery)
-    helia.libp2p.services.dht.setMode('server')
 
     canDial = true
     processDialQueue()
@@ -417,9 +396,6 @@ async function startNode() {
     pubsub.getSubscribers(TOPIC).forEach((subscriber) => {
       void updateSubscriberTag(subscriber, true)
     })
-    pubsub.subscribe(TOPIC)
-    pubsub.subscribe(PEER_EXCHANGE_TOPIC)
-
     void pinDiscoveryBlock().catch((error) =>
       console.error('Unable to pin the discovery marker block', error),
     )

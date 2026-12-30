@@ -5,10 +5,12 @@ import { identify } from '@libp2p/identify'
 import { noise } from '@libp2p/noise'
 import { webSockets } from '@libp2p/websockets'
 import { yamux } from '@libp2p/yamux'
-import { createHeliaNode } from '../src/helia-factory.js'
+import {
+  CHAT_TOPIC as TOPIC,
+  createHeliaNode,
+} from '../src/helia-factory.js'
 
 const nodes = []
-const TOPIC = 'factory-gossipsub-test'
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
 
@@ -18,20 +20,17 @@ afterEach(async () => {
 
 async function createTestNode() {
   const node = await createHeliaNode({
-    libp2p: {
-      addresses: { listen: ['/ip4/127.0.0.1/tcp/0/ws'] },
-      transports: [webSockets()],
-      connectionEncrypters: [noise()],
-      streamMuxers: [yamux()],
-      services: {
-        identify: identify(),
-        pubsub: gossipsub({ allowPublishToZeroTopicPeers: true }),
-      },
+    addresses: { listen: ['/ip4/127.0.0.1/tcp/0/ws'] },
+    transports: [webSockets()],
+    connectionEncrypters: [noise()],
+    streamMuxers: [yamux()],
+    services: {
+      identify: identify(),
+      pubsub: gossipsub({ allowPublishToZeroTopicPeers: true }),
     },
   })
 
   nodes.push(node)
-  await node.start()
   return node
 }
 
@@ -72,8 +71,6 @@ test('factory-created Helia nodes exchange GossipSub messages', async () => {
     })
   })
 
-  publisherPubsub.subscribe(TOPIC)
-  subscriberPubsub.subscribe(TOPIC)
   const subscriberAddress = subscriber.libp2p.getMultiaddrs()[0]
   await publisher.libp2p.dial(subscriberAddress)
 
