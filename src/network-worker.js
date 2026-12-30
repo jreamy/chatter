@@ -1,11 +1,9 @@
-import { CID } from 'multiformats/cid'
-import * as raw from 'multiformats/codecs/raw'
-import { sha256 } from 'multiformats/hashes/sha2'
+
 import { peerIdFromString } from '@libp2p/peer-id'
 import { multiaddr } from '@multiformats/multiaddr'
 import { Libp2pOptions } from './libp2p-config.js'
 import {
-  CHAT_TOPIC as TOPIC,
+  TOPIC,
   createHeliaNode,
   PEER_EXCHANGE_TOPIC,
 } from './helia-factory.js'
@@ -14,9 +12,6 @@ const DISCOVERY_TOPIC = '_peer-discovery._p2p._pubsub'
 const DISCOVERY_MARKER = '_chatter._peer-discovery._p2p._pubsub'
 const TOPIC_SUBSCRIBER_TAG = 'chatter-topic-subscriber'
 const TOPIC_SUBSCRIPTION_TIMEOUT = 5000
-const DISCOVERY_BLOCK_REQUEST_TIMEOUT = 30000
-const DISCOVERY_REFRESH_INTERVAL = 60000
-const PEER_EXCHANGE_INTERVAL = 15000
 const MAX_EXCHANGED_PEERS = 50
 const MAX_ADDRESSES_PER_PEER = 12
 const MAX_PEER_EXCHANGE_BYTES = 65536
@@ -26,243 +21,17 @@ const textDecoder = new TextDecoder()
 function setupWorker() {
 let helia
 let pubsub
+let stop
+let queuePeerDial
 let disposed = false
-let canDial = false
-let activeDials = 0
 let discoveryInterval
 let peerExchangeInterval
 let statsInterval
-let discoveryRequestRunning = false
-let peerExchangeRunning = false
-const maxConcurrentDials = 4
-const dialQueue = []
-const queuedPeers = new Set()
-const dialingPeers = new Set()
-const subscriptionChecks = new Map()
 
 const emit = (message) => self.postMessage(message)
 const errorMessage = (error) =>
   error instanceof Error ? error.message : String(error)
 
-async function pinDiscoveryBlock() {
-  const block = textEncoder.encode(DISCOVERY_MARKER)
-  const cid = CID.createV1(raw.code, await sha256.digest(block))
-
-  await helia.blockstore.put(cid, block)
-  if (!(await helia.pins.isPinned(cid))) {
-    for await (const _ of helia.pins.add(cid)) {
-      // Consume the pin operation to completion.
-    }
-  }
-  await helia.routing.provide(cid)
-  console.log(`pinned: ${cid}`)
-}
-
-async function requestDiscoveryBlock() {
-  const block = textEncoder.encode(DISCOVERY_MARKER)
-  const cid = CID.createV1(raw.code, await sha256.digest(block))
-  let receivedBlock = false
-
-  for await (const peer of helia.libp2p.contentRouting.findProviders(cid, {
-    signal: AbortSignal.timeout(DISCOVERY_BLOCK_REQUEST_TIMEOUT),
-  })) {
-    receivedBlock = true
-    queuePeerDial(peer.id)
-  }
-
-  if (!receivedBlock) {
-    throw new Error('The discovery marker block was not returned')
-  }
-}
-
-async function updateSubscriberTag(peerId, subscribed) {
-  try {
-    await helia.libp2p.peerStore.merge(peerId, {
-      tags: {
-        [TOPIC_SUBSCRIBER_TAG]: subscribed ? { value: 100 } : undefined,
-      },
-    })
-  } catch (tagError) {
-    console.error(`Unable to update topic tag for ${peerId.toString()}`, tagError)
-  }
-}
-
-async function waitForTopicSubscription(peerId) {
-  const deadline = Date.now() + TOPIC_SUBSCRIPTION_TIMEOUT
-  const peerIdString = peerId.toString()
-
-  while (!disposed && Date.now() < deadline) {
-    if (
-      pubsub
-        ?.getSubscribers(TOPIC)
-        .some((subscriber) => subscriber.toString() === peerIdString)
-    ) {
-      return true
-    }
-
-    await new Promise((resolve) => setTimeout(resolve, 250))
-  }
-
-  return false
-}
-
-function verifyTopicSubscription(peerId) {
-  const peerIdString = peerId.toString()
-  const currentCheck = subscriptionChecks.get(peerIdString)
-  if (currentCheck != null) {
-    return currentCheck
-  }
-
-  const check = (async () => {
-    const subscribed = await waitForTopicSubscription(peerId)
-    if (disposed) {
-      return subscribed
-    }
-
-    await updateSubscriberTag(peerId, subscribed)
-    if (!subscribed && helia.libp2p.getConnections(peerId).length > 0) {
-      await helia.libp2p.hangUp(peerId)
-    }
-    return subscribed
-  })()
-
-  subscriptionChecks.set(peerIdString, check)
-  void check.then(
-    () => subscriptionChecks.delete(peerIdString),
-    () => subscriptionChecks.delete(peerIdString),
-  )
-  return check
-}
-
-function processDialQueue() {
-  if (!canDial || disposed || helia == null) {
-    return
-  }
-
-  while (activeDials < maxConcurrentDials && dialQueue.length > 0) {
-    const peerId = dialQueue.shift()
-    const peerIdString = peerId.toString()
-    queuedPeers.delete(peerIdString)
-
-    if (
-      peerIdString === helia.libp2p.peerId.toString() ||
-      dialingPeers.has(peerIdString) ||
-      helia.libp2p.getConnections(peerId).length > 0
-    ) {
-      continue
-    }
-
-    dialingPeers.add(peerIdString)
-    activeDials += 1
-    void helia.libp2p
-      .dial(peerId)
-      .then(() => verifyTopicSubscription(peerId))
-      .catch((dialError) => {
-        if (!disposed) {
-          console.warn(
-            `Unable to connect to or verify topic subscription for peer ${peerIdString}`,
-            dialError,
-          )
-        }
-      })
-      .finally(() => {
-        dialingPeers.delete(peerIdString)
-        activeDials -= 1
-        processDialQueue()
-      })
-  }
-}
-
-function queuePeerDial(peerId) {
-  const peerIdString = peerId.toString()
-
-  if (
-    disposed ||
-    peerIdString === helia.libp2p.peerId.toString() ||
-    queuedPeers.has(peerIdString) ||
-    dialingPeers.has(peerIdString) ||
-    helia.libp2p.getConnections(peerId).length > 0
-  ) {
-    return
-  }
-
-  queuedPeers.add(peerIdString)
-  dialQueue.push(peerId)
-  processDialQueue()
-}
-
-function handlePeerDiscovery(event) {
-  queuePeerDial(event.detail.id)
-}
-
-async function publishPeerExchange() {
-  if (disposed || pubsub == null || peerExchangeRunning) {
-    return
-  }
-
-  peerExchangeRunning = true
-  try {
-    const peers = []
-    for (const subscriber of pubsub
-      .getSubscribers(TOPIC)
-      .slice(0, MAX_EXCHANGED_PEERS)) {
-      try {
-        const info = await helia.libp2p.peerStore.getInfo(subscriber)
-        if (info.multiaddrs.length > 0) {
-          peers.push({
-            id: info.id.toString(),
-            multiaddrs: info.multiaddrs
-              .slice(0, MAX_ADDRESSES_PER_PEER)
-              .map((address) => address.toString()),
-          })
-        }
-      } catch (peerInfoError) {
-        console.warn(
-          `Unable to share peer information for ${subscriber.toString()}`,
-          peerInfoError,
-        )
-      }
-    }
-
-    if (peers.length > 0 && !disposed) {
-      try {
-        await pubsub.publish(
-          PEER_EXCHANGE_TOPIC,
-          textEncoder.encode(JSON.stringify({ version: 1, peers })),
-        )
-      } catch (publishError) {
-        console.warn('Unable to publish peer-exchange information', publishError)
-      }
-    }
-  } finally {
-    peerExchangeRunning = false
-  }
-}
-
-function handleSubscriptionChange(event) {
-  const { peerId, subscriptions } = event.detail
-
-  for (const subscription of subscriptions) {
-    if (subscription.topic !== TOPIC) {
-      continue
-    }
-
-    if (subscription.subscribe) {
-      void updateSubscriberTag(peerId, true)
-      void publishPeerExchange()
-    } else {
-      void updateSubscriberTag(peerId, false)
-      void helia.libp2p.hangUp(peerId).catch((hangUpError) => {
-        if (!disposed) {
-          console.warn(
-            `Unable to disconnect non-subscriber ${peerId.toString()}`,
-            hangUpError,
-          )
-        }
-      })
-    }
-  }
-}
 
 function handleMessage(event) {
   const { detail: message } = event
@@ -348,23 +117,6 @@ function handleMessage(event) {
   }
 }
 
-async function runDiscoveryRequest() {
-  if (disposed || discoveryRequestRunning) {
-    return
-  }
-
-  discoveryRequestRunning = true
-  try {
-    await requestDiscoveryBlock()
-  } catch (blockError) {
-    if (!disposed) {
-      console.error('Unable to refresh discovery block providers', blockError)
-    }
-  } finally {
-    discoveryRequestRunning = false
-  }
-}
-
 function updateNetworkStats() {
   emit({
     type: 'stats',
@@ -380,32 +132,13 @@ function updateNetworkStats() {
 
 async function startNode() {
   try {
-    helia = await createHeliaNode(Libp2pOptions)
+    ({ helia, pubsub, queuePeerDial, stop } = await createHeliaNode(Libp2pOptions))
     if (disposed) {
       await helia.stop()
       self.close()
       return
     }
-    helia.libp2p.addEventListener('peer:discovery', handlePeerDiscovery)
-
-    canDial = true
-    processDialQueue()
-    pubsub = helia.libp2p.services.pubsub
-    pubsub.addEventListener('message', handleMessage)
-    pubsub.addEventListener('subscription-change', handleSubscriptionChange)
-    pubsub.getSubscribers(TOPIC).forEach((subscriber) => {
-      void updateSubscriberTag(subscriber, true)
-    })
-    void pinDiscoveryBlock().catch((error) =>
-      console.error('Unable to pin the discovery marker block', error),
-    )
-    void runDiscoveryRequest()
-    void publishPeerExchange()
-    discoveryInterval = setInterval(() => void runDiscoveryRequest(), DISCOVERY_REFRESH_INTERVAL)
-    peerExchangeInterval = setInterval(
-      () => void publishPeerExchange(),
-      PEER_EXCHANGE_INTERVAL,
-    )
+    
     updateNetworkStats()
     statsInterval = setInterval(updateNetworkStats, 3000)
     emit({ type: 'ready', peerId: helia.libp2p.peerId.toString() })
@@ -435,23 +168,19 @@ async function stopNode() {
     return
   }
   disposed = true
-  canDial = false
-  dialQueue.length = 0
-  queuedPeers.clear()
   clearInterval(statsInterval)
   clearInterval(discoveryInterval)
   clearInterval(peerExchangeInterval)
 
   if (pubsub != null) {
     pubsub.removeEventListener('message', handleMessage)
-    pubsub.removeEventListener('subscription-change', handleSubscriptionChange)
     pubsub.unsubscribe(TOPIC)
     pubsub.unsubscribe(PEER_EXCHANGE_TOPIC)
   }
   if (helia != null) {
-    helia.libp2p.removeEventListener('peer:discovery', handlePeerDiscovery)
     await helia.stop()
   }
+  await stop()
   if (helia != null) {
     self.close()
   }

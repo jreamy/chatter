@@ -42,6 +42,7 @@ export async function createHeliaNode(libp2p) {
   await helia.start()
 
   const selfIdString = helia.libp2p.peerId.toString()
+  console.log("peer id:", selfIdString)
 
   const dht = helia.libp2p.services.dht
   dht?.setMode('server')
@@ -164,10 +165,14 @@ export async function createHeliaNode(libp2p) {
       peerIdString === selfIdString ||
       queuedPeers.has(peerIdString) ||
       dialingPeers.has(peerIdString) ||
-      helia?.libp2p.getConnections(peerId).length > 0
+      helia?.libp2p.getConnections(peerId).filter(c => c.streams.find(s => s.protocol.includes("meshsub")))
+      .length > 0
     ) {
+      console.log("skipping discovery:", peerIdString, helia?.libp2p.getConnections(peerId).length)
       return
     }
+
+    console.log("running discovery:", peerIdString)
 
     queuedPeers.add(peerIdString)
     dialQueue.push(peerId)
@@ -193,6 +198,8 @@ export async function createHeliaNode(libp2p) {
 
   const requestDiscoveryBlock = async () => {
     let requestError
+
+    console.log("running discovery routine")
 
     try {
       let receivedBlock = false
@@ -338,6 +345,7 @@ export async function createHeliaNode(libp2p) {
     pubsub,
     pinDiscoveryBlock,
     requestDiscoveryBlock,
+    queuePeerDial,
     handlePeerDiscovery,
     runDiscoveryRequest,
     stop
