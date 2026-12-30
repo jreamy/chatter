@@ -8,10 +8,6 @@ import {
   PEER_EXCHANGE_TOPIC,
 } from './helia-factory.js'
 
-const DISCOVERY_TOPIC = '_peer-discovery._p2p._pubsub'
-const DISCOVERY_MARKER = '_chatter._peer-discovery._p2p._pubsub'
-const TOPIC_SUBSCRIBER_TAG = 'chatter-topic-subscriber'
-const TOPIC_SUBSCRIPTION_TIMEOUT = 5000
 const MAX_EXCHANGED_PEERS = 50
 const MAX_ADDRESSES_PER_PEER = 12
 const MAX_PEER_EXCHANGE_BYTES = 65536
@@ -24,8 +20,6 @@ let pubsub
 let stop
 let queuePeerDial
 let disposed = false
-let discoveryInterval
-let peerExchangeInterval
 let statsInterval
 
 const emit = (message) => self.postMessage(message)
@@ -134,11 +128,12 @@ async function startNode() {
   try {
     ({ helia, pubsub, queuePeerDial, stop } = await createHeliaNode(Libp2pOptions))
     if (disposed) {
-      await helia.stop()
+      await stop()
       self.close()
       return
     }
-    
+
+    pubsub.addEventListener('message', handleMessage)
     updateNetworkStats()
     statsInterval = setInterval(updateNetworkStats, 3000)
     emit({ type: 'ready', peerId: helia.libp2p.peerId.toString() })
@@ -169,18 +164,11 @@ async function stopNode() {
   }
   disposed = true
   clearInterval(statsInterval)
-  clearInterval(discoveryInterval)
-  clearInterval(peerExchangeInterval)
 
   if (pubsub != null) {
     pubsub.removeEventListener('message', handleMessage)
-    pubsub.unsubscribe(TOPIC)
-    pubsub.unsubscribe(PEER_EXCHANGE_TOPIC)
   }
-  if (helia != null) {
-    await helia.stop()
-  }
-  await stop()
+  await stop?.()
   if (helia != null) {
     self.close()
   }

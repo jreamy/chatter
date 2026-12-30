@@ -42,8 +42,6 @@ export async function createHeliaNode(libp2p) {
   await helia.start()
 
   const selfIdString = helia.libp2p.peerId.toString()
-  console.log("peer id:", selfIdString)
-
   const dht = helia.libp2p.services.dht
   dht?.setMode('server')
 
@@ -59,6 +57,12 @@ export async function createHeliaNode(libp2p) {
   const queuedPeers = new Set()
   const dialingPeers = new Set()
   const subscriptionChecks = new Map()
+  const hasGossipSubStream = (peerId) =>
+    helia.libp2p
+      .getConnections(peerId)
+      .some((connection) =>
+        connection.streams.some((stream) => stream.protocol.includes('meshsub')),
+      )
 
   const updateSubscriberTag = async (peerId, subscribed) => {
     try {
@@ -134,7 +138,7 @@ export async function createHeliaNode(libp2p) {
       if (
         peerIdString === selfIdString ||
         dialingPeers.has(peerIdString) ||
-        helia.libp2p.getConnections(peerId).length > 0
+        hasGossipSubStream(peerId)
       ) {
         continue
       }
@@ -165,14 +169,10 @@ export async function createHeliaNode(libp2p) {
       peerIdString === selfIdString ||
       queuedPeers.has(peerIdString) ||
       dialingPeers.has(peerIdString) ||
-      helia?.libp2p.getConnections(peerId).filter(c => c.streams.find(s => s.protocol.includes("meshsub")))
-      .length > 0
+      hasGossipSubStream(peerId)
     ) {
-      console.log("skipping discovery:", peerIdString, helia?.libp2p.getConnections(peerId).length)
       return
     }
-
-    console.log("running discovery:", peerIdString)
 
     queuedPeers.add(peerIdString)
     dialQueue.push(peerId)
@@ -198,8 +198,6 @@ export async function createHeliaNode(libp2p) {
 
   const requestDiscoveryBlock = async () => {
     let requestError
-
-    console.log("running discovery routine")
 
     try {
       let receivedBlock = false
@@ -306,6 +304,7 @@ export async function createHeliaNode(libp2p) {
     }
   }
 
+  helia.libp2p.addEventListener('peer:discovery', handlePeerDiscovery)
   pubsub.addEventListener('subscription-change', handleSubscriptionChange)
   pubsub.getSubscribers(TOPIC).forEach((subscriber) => {
     void updateSubscriberTag(subscriber, true)
@@ -313,17 +312,21 @@ export async function createHeliaNode(libp2p) {
   pubsub.subscribe(TOPIC)
   pubsub.subscribe(PEER_EXCHANGE_TOPIC)
 
-  void pinDiscoveryBlock(helia)
-  void runDiscoveryRequest()
-  void publishPeerExchange()
-  discoveryInterval = setInterval(() => {
+  if (dht != null) {
+    void pinDiscoveryBlock().catch((error) => {
+      console.error('Unable to pin the discovery marker block', error)
+    })
     void runDiscoveryRequest()
-  }, DISCOVERY_REFRESH_INTERVAL)
+    discoveryInterval = setInterval(() => {
+      void runDiscoveryRequest()
+    }, DISCOVERY_REFRESH_INTERVAL)
+  }
+  void publishPeerExchange()
   peerExchangeInterval = setInterval(() => {
     void publishPeerExchange()
   }, PEER_EXCHANGE_INTERVAL)
 
-  const stop = () => {
+  const stop = async () => {
     dialQueue.length = 0
     queuedPeers.clear()
     clearInterval(discoveryInterval)
@@ -335,19 +338,13 @@ export async function createHeliaNode(libp2p) {
     pubsub?.unsubscribe(TOPIC)
     pubsub?.unsubscribe(PEER_EXCHANGE_TOPIC)
     helia.libp2p.removeEventListener('peer:discovery', handlePeerDiscovery)
-    void helia.stop().catch((stopError) => {
-      console.error('Unable to stop the Helia node', stopError)
-    })
+    await helia.stop()
   }
 
   return {
     helia,
     pubsub,
-    pinDiscoveryBlock,
-    requestDiscoveryBlock,
     queuePeerDial,
-    handlePeerDiscovery,
-    runDiscoveryRequest,
-    stop
+    stop,
   }
 }

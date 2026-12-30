@@ -19,7 +19,7 @@ afterEach(async () => {
 })
 
 async function createTestNode() {
-  const {helia: node} = await createHeliaNode({
+  const node = await createHeliaNode({
     addresses: { listen: ['/ip4/127.0.0.1/tcp/0/ws'] },
     transports: [webSockets()],
     connectionEncrypters: [noise()],
@@ -54,8 +54,8 @@ function waitFor(check, description, timeout = 10000) {
 test('factory-created Helia nodes exchange GossipSub messages', async () => {
   const publisher = await createTestNode()
   const subscriber = await createTestNode()
-  const publisherPubsub = publisher.libp2p.services.pubsub
-  const subscriberPubsub = subscriber.libp2p.services.pubsub
+  const publisherPubsub = publisher.pubsub
+  const subscriberPubsub = subscriber.pubsub
   const received = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Timed out waiting for GossipSub message')), 10000)
     subscriberPubsub.addEventListener('message', (event) => {
@@ -71,17 +71,17 @@ test('factory-created Helia nodes exchange GossipSub messages', async () => {
     })
   })
 
-  const subscriberAddress = subscriber.libp2p.getMultiaddrs()[0]
-  await publisher.libp2p.dial(subscriberAddress)
+  const subscriberAddress = subscriber.helia.libp2p.getMultiaddrs()[0]
+  await publisher.helia.libp2p.dial(subscriberAddress)
 
   const publisherSeesSubscriber = () =>
     publisherPubsub
       .getSubscribers(TOPIC)
-      .some((peerId) => peerId.toString() === subscriber.libp2p.peerId.toString())
+      .some((peerId) => peerId.toString() === subscriber.helia.libp2p.peerId.toString())
   const subscriberSeesPublisher = () =>
     subscriberPubsub
       .getSubscribers(TOPIC)
-      .some((peerId) => peerId.toString() === publisher.libp2p.peerId.toString())
+      .some((peerId) => peerId.toString() === publisher.helia.libp2p.peerId.toString())
 
   await waitFor(
     () => publisherSeesSubscriber() && subscriberSeesPublisher(),
@@ -92,6 +92,6 @@ test('factory-created Helia nodes exchange GossipSub messages', async () => {
   await publisherPubsub.publish(TOPIC, textEncoder.encode(expectedText))
   const message = await received
 
-  assert.equal(message.sender, publisher.libp2p.peerId.toString())
+  assert.equal(message.sender, publisher.helia.libp2p.peerId.toString())
   assert.equal(message.text, expectedText)
 })
