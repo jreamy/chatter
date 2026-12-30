@@ -6,7 +6,7 @@ import { noise } from '@libp2p/noise'
 import { webSockets } from '@libp2p/websockets'
 import { yamux } from '@libp2p/yamux'
 import {
-  CHAT_TOPIC as TOPIC,
+  TOPIC,
   createHeliaNode,
 } from '../src/helia-factory.js'
 
@@ -19,7 +19,7 @@ afterEach(async () => {
 })
 
 async function createTestNode() {
-  const node = await createHeliaNode({
+  const {helia: node} = await createHeliaNode({
     addresses: { listen: ['/ip4/127.0.0.1/tcp/0/ws'] },
     transports: [webSockets()],
     connectionEncrypters: [noise()],
