@@ -1,7 +1,7 @@
 export const LETTERS = 'abcdefghijklmnopqrstuvwxyz'
 export const END_TOKEN = LETTERS.length
 export const VOCAB_SIZE = LETTERS.length + 1
-const LATENT_SIZES = [16, 24, 32, 48]
+const LATENT_SIZES = [2, 3, 4, 5, 6, 8]
 
 export function buildRandomTfjsModel(tf) {
   const latentSize =
