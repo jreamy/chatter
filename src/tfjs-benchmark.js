@@ -1,61 +1,76 @@
-const HIDDEN_UNITS = [8, 16, 24, 32]
-const ACTIVATIONS = ['relu', 'tanh']
+export const LETTERS = 'abcdefghijklmnopqrstuvwxyz'
+export const START_TOKEN = LETTERS.length
+export const END_TOKEN = LETTERS.length + 1
+export const VOCAB_SIZE = LETTERS.length + 2
+const LATENT_SIZES = [16, 24, 32, 48]
 
-export function buildRandomTfjsModel(tf, inputSize, classCount) {
-  const model = tf.sequential()
-  const hiddenLayerCount = 1 + Math.floor(Math.random() * 3)
-  const architecture = []
+export function buildRandomTfjsModel(tf) {
+  const latentSize =
+    LATENT_SIZES[Math.floor(Math.random() * LATENT_SIZES.length)]
+  const encoderInput = tf.input({ shape: [null, VOCAB_SIZE], name: 'encoder_input' })
+  const encoder = tf.layers.lstm({
+    units: latentSize,
+    returnState: true,
+    name: 'encoder_lstm',
+  })
+  const [, encoderHiddenState, encoderCellState] = encoder.apply(encoderInput)
+  const decoderInput = tf.input({ shape: [null, VOCAB_SIZE], name: 'decoder_input' })
+  const decoder = tf.layers.lstm({
+    units: latentSize,
+    returnSequences: true,
+    name: 'decoder_lstm',
+  })
+  const decodedSequence = decoder.apply(decoderInput, {
+    initialState: [encoderHiddenState, encoderCellState],
+  })
+  const output = tf.layers
+    .dense({ units: VOCAB_SIZE, activation: 'softmax', name: 'character_output' })
+    .apply(decodedSequence)
+  const model = tf.model({
+    inputs: [encoderInput, decoderInput],
+    outputs: output,
+  })
 
-  for (let index = 0; index < hiddenLayerCount; index += 1) {
-    const units = HIDDEN_UNITS[Math.floor(Math.random() * HIDDEN_UNITS.length)]
-    const activation =
-      ACTIVATIONS[Math.floor(Math.random() * ACTIVATIONS.length)]
-
-    model.add(
-      tf.layers.dense({
-        units,
-        activation,
-        ...(index === 0 ? { inputShape: [inputSize] } : {}),
-      }),
-    )
-    architecture.push(`${units} ${activation}`)
-  }
-
-  model.add(
-    tf.layers.dense({
-      units: classCount,
-      activation: 'softmax',
-    }),
-  )
   model.compile({
     optimizer: 'adam',
-    loss: 'sparseCategoricalCrossentropy',
+    loss: 'categoricalCrossentropy',
     metrics: ['accuracy'],
   })
 
-  return { model, architecture: architecture.join(' → ') }
-}
-
-export function encodeWord(word) {
-  const features = new Array(27).fill(0)
-  const letters = word.toLowerCase().replace(/[^a-z]/g, '')
-
-  for (const letter of letters) {
-    features[letter.charCodeAt(0) - 97] += 1
+  return {
+    model,
+    latentSize,
+    architecture: `LSTM encoder (${latentSize}) → LSTM decoder (${latentSize}) → Dense (${VOCAB_SIZE})`,
   }
-  for (let index = 0; index < 26; index += 1) {
-    features[index] /= Math.max(letters.length, 1)
+}
+
+export function tokenizeWord(word) {
+  return [...word.toLowerCase()]
+    .filter((character) => LETTERS.includes(character))
+    .map((character) => LETTERS.indexOf(character))
+}
+
+export function createTrainingSequences(word) {
+  const characters = tokenizeWord(word)
+
+  return {
+    encoder: [...characters, END_TOKEN],
+    decoderInput: [START_TOKEN, ...characters],
+    target: [...characters, END_TOKEN],
   }
-  features[26] = Math.min(letters.length, 20) / 20
-
-  return features
 }
 
-export function getWordLengthClass(word) {
-  const length = word.replace(/[^a-z]/gi, '').length
-  if (length <= 4) return 0
-  if (length <= 7) return 1
-  return 2
+export function oneHotEncode(tokens) {
+  return tokens.map((token) => {
+    const vector = new Array(VOCAB_SIZE).fill(0)
+    vector[token] = 1
+    return vector
+  })
 }
 
-export const WORD_LENGTH_CLASSES = ['short (1–4)', 'medium (5–7)', 'long (8+)']
+export function decodeTokens(tokens) {
+  return tokens
+    .filter((token) => token >= 0 && token < LETTERS.length)
+    .map((token) => LETTERS[token])
+    .join('')
+}

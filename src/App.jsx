@@ -10,9 +10,13 @@ import { peerIdFromString } from '@libp2p/peer-id'
 import { multiaddr } from '@multiformats/multiaddr'
 import {
   buildRandomTfjsModel,
-  encodeWord,
-  getWordLengthClass,
-  WORD_LENGTH_CLASSES,
+  createTrainingSequences,
+  decodeTokens,
+  END_TOKEN,
+  oneHotEncode,
+  START_TOKEN,
+  tokenizeWord,
+  VOCAB_SIZE,
 } from './tfjs-benchmark.js'
 
 const TOPIC = '_messages._chatter'
@@ -885,53 +889,102 @@ function App() {
       }
       const trainingWords = words.filter((_, index) => !testIndices.has(index))
       const testWords = [...testIndices].map((index) => words[index])
-      const trainingFeatures = trainingWords.map(encodeWord)
-      const trainingLabels = trainingWords.map(getWordLengthClass)
-      const testFeatures = testWords.map(encodeWord)
-      const testLabels = testWords.map(getWordLengthClass)
+      const trainingGroups = new Map()
+      trainingWords.forEach((word) => {
+        const sequences = createTrainingSequences(word)
+        const group = trainingGroups.get(sequences.encoder.length) ?? []
+        group.push(sequences)
+        trainingGroups.set(sequences.encoder.length, group)
+      })
       const results = []
 
       for (let index = 0; index < 3; index += 1) {
         const startedAt = performance.now()
-        const { model, architecture } = buildRandomTfjsModel(tf, 27, 3)
-        const inputs = tf.tensor2d(trainingFeatures)
-        const labels = tf.tensor1d(trainingLabels)
-        const testInputs = tf.tensor2d(testFeatures)
+        const { model, architecture } = buildRandomTfjsModel(tf)
 
         try {
-          await model.fit(inputs, labels, {
-            epochs: 35,
-            batchSize: 16,
-            shuffle: true,
-            verbose: 0,
-          })
-          const output = model.predict(testInputs)
-          let predictions
-          try {
-            const predictedClasses = output.argMax(-1)
+          for (const group of trainingGroups.values()) {
+            const encoderInputs = tf.tensor3d(
+              group.map(({ encoder }) => oneHotEncode(encoder)),
+            )
+            const decoderInputs = tf.tensor3d(
+              group.map(({ decoderInput }) => oneHotEncode(decoderInput)),
+            )
+            const targets = tf.tensor3d(
+              group.map(({ target }) => oneHotEncode(target)),
+            )
+
             try {
-              predictions = Array.from(await predictedClasses.data())
+              await model.fit([encoderInputs, decoderInputs], targets, {
+                epochs: 25,
+                batchSize: Math.min(16, group.length),
+                shuffle: true,
+                verbose: 0,
+              })
             } finally {
-              predictedClasses.dispose()
+              encoderInputs.dispose()
+              decoderInputs.dispose()
+              targets.dispose()
             }
-          } finally {
-            output.dispose()
           }
+
+          const predictions = []
+          for (const word of testWords) {
+            const encoderTokens = [...tokenizeWord(word), END_TOKEN]
+            const encoderInput = tf.tensor3d([
+              oneHotEncode(encoderTokens),
+            ])
+            const decoderTokens = [START_TOKEN]
+            const maxOutputLength = Math.max(32, encoderTokens.length * 2)
+
+            try {
+              for (let step = 0; step < maxOutputLength; step += 1) {
+                const decoderInput = tf.tensor3d([
+                  oneHotEncode(decoderTokens),
+                ])
+                let output
+                try {
+                  output = model.predict([encoderInput, decoderInput])
+                  const probabilities = await output.data()
+                  const lastStepOffset =
+                    (decoderTokens.length - 1) * VOCAB_SIZE
+                  let nextToken = 0
+                  for (let token = 1; token < VOCAB_SIZE; token += 1) {
+                    if (
+                      probabilities[lastStepOffset + token] >
+                      probabilities[lastStepOffset + nextToken]
+                    ) {
+                      nextToken = token
+                    }
+                  }
+                  if (nextToken === END_TOKEN || nextToken === START_TOKEN) {
+                    break
+                  }
+                  decoderTokens.push(nextToken)
+                } finally {
+                  decoderInput.dispose()
+                  output?.dispose()
+                }
+              }
+              predictions.push(decodeTokens(decoderTokens.slice(1)))
+            } finally {
+              encoderInput.dispose()
+            }
+          }
+
           results.push({
             name: `Model ${index + 1}`,
             architecture,
             durationMs: performance.now() - startedAt,
             predictions: testWords.map((word, wordIndex) => ({
               word,
-              expected: testLabels[wordIndex],
               predicted: predictions[wordIndex],
-              correct: predictions[wordIndex] === testLabels[wordIndex],
+              correct:
+                predictions[wordIndex] ===
+                word.toLowerCase().replace(/[^a-z]/g, ''),
             })),
           })
         } finally {
-          inputs.dispose()
-          labels.dispose()
-          testInputs.dispose()
           model.dispose()
         }
       }
@@ -988,7 +1041,10 @@ function App() {
             <div className="benchmark-heading">
               <div>
                 <h2 id="benchmark-title">Random model benchmark</h2>
-                <p>Train on 90 words; test on 10 held-out words.</p>
+                <p>
+                  Train on 90 words; test variable-length character reconstruction
+                  on 10 held-out words.
+                </p>
               </div>
               <button
                 type="button"
@@ -1009,11 +1065,11 @@ function App() {
               <>
                 <div className="benchmark-table-wrapper">
                   <table>
-                    <caption>Model training and test performance</caption>
+                    <caption>Variable-length LSTM autoencoder performance</caption>
                     <thead>
                       <tr>
                         <th scope="col">Model</th>
-                        <th scope="col">Hidden layers</th>
+                        <th scope="col">Encoder → decoder</th>
                         <th scope="col">Time</th>
                         <th scope="col">Accuracy</th>
                       </tr>
@@ -1029,7 +1085,7 @@ function App() {
                             <td>{result.architecture}</td>
                             <td>{(result.durationMs / 1000).toFixed(2)} s</td>
                             <td>
-                              {correct}/{result.predictions.length}
+                              {correct}/{result.predictions.length} exact words
                             </td>
                           </tr>
                         )
@@ -1039,11 +1095,10 @@ function App() {
                 </div>
                 <div className="benchmark-table-wrapper">
                   <table>
-                    <caption>Predictions for the 10 held-out words</caption>
+                    <caption>Reconstructions for the 10 held-out words</caption>
                     <thead>
                       <tr>
-                        <th scope="col">Word</th>
-                        <th scope="col">Expected</th>
+                        <th scope="col">Input word</th>
                         {benchmarkResults.map((result) => (
                           <th scope="col" key={result.name}>
                             {result.name}
@@ -1055,7 +1110,6 @@ function App() {
                       {benchmarkResults[0].predictions.map((prediction, index) => (
                         <tr key={`${prediction.word}-${index}`}>
                           <th scope="row">{prediction.word}</th>
-                          <td>{WORD_LENGTH_CLASSES[prediction.expected]}</td>
                           {benchmarkResults.map((result) => {
                             const modelPrediction = result.predictions[index]
                             return (
@@ -1067,7 +1121,7 @@ function App() {
                                     : 'prediction-incorrect'
                                 }
                               >
-                                {WORD_LENGTH_CLASSES[modelPrediction.predicted]}
+                                {modelPrediction.predicted || '(empty)'}
                               </td>
                             )
                           })}
