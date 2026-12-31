@@ -3,11 +3,12 @@ import { autoNAT } from "@libp2p/autonat";
 import { dcutr } from "@libp2p/dcutr";
 import { pubsubPeerDiscovery } from "@libp2p/pubsub-peer-discovery";
 import { identify, identifyPush } from "@libp2p/identify";
-import { kadDHT } from "@libp2p/kad-dht";
+import { kadDHT, removePublicAddressesMapper } from "@libp2p/kad-dht";
 import { ping } from "@libp2p/ping";
 import { ipnsSelector } from "ipns/selector";
 import { ipnsValidator } from "ipns/validator";
 import { circuitRelayTransport } from "@libp2p/circuit-relay-v2";
+import { webTransport } from '@libp2p/webtransport'
 import { webRTC, webRTCDirect } from "@libp2p/webrtc";
 import { webSockets } from "@libp2p/websockets";
 import { noise } from "@libp2p/noise";
@@ -24,6 +25,12 @@ export const bootstrapConfig = {
     "/ip4/104.131.131.82/tcp/4001/p2p/QmaCpDMGvV2BGHeYERUEnRQAwe3N8SzbUtfsmvsqQLuvuJ",
   ],
 };
+
+export const localBootstrapConfig = {
+  list: [
+    "/ip4/127.0.0.1/tcp/9001/ws/p2p/12D3KooWRAf9jBzt3gnzDHmnWE3DTMbr7Kr5vbWeqzDD8Dc1EWs4",
+  ]
+}
 
 export const Libp2pOptions = {
   addresses: {
@@ -91,3 +98,61 @@ export const Libp2pOptions = {
     }),
   },
 };
+
+export const LocalLibp2pOptions = {
+
+  addresses: {
+    listen: [
+      "/webrtc",
+      "/p2p-circuit",
+    ],
+  },
+
+  connectionManager: {
+    minConnections: 5,
+  },
+
+  connectionEncrypters: [noise()],
+  streamMuxers: [yamux()],
+  transports: [
+      webSockets(),
+      webTransport(),
+      webRTC(),
+      circuitRelayTransport(),
+    ],
+  peerStore: {
+    persistence: false,
+  },
+  connectionGater: {
+    // Localhost/LAN testing only; remove or tighten for production
+    denyDialMultiaddr: async () => false, // async (ma) => !isLocalhost(ma),
+  },
+  peerDiscovery: [
+    bootstrap(localBootstrapConfig),
+    pubsubPeerDiscovery({
+      interval: 10000,
+      topics: [
+        '_chatter._peer-discovery._p2p._pubsub'
+      ]
+    }),
+  ],
+  services: {
+    identify: identify(),
+    identifyPush: identifyPush(),
+    pubsub: gossipsub({
+      allowPublishToZeroTopicPeers: true,
+    }),
+    ping: ping(),
+    dht: kadDHT({
+      clientMode: false, // allow server mode
+      querySelfInterval: 1000,
+      peerInfoMapper: removePublicAddressesMapper,
+      validators: {
+        ipns: ipnsValidator,
+      },
+      selectors: {
+        ipns: ipnsSelector,
+      },
+    }),
+  }
+}

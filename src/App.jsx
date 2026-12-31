@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createHelia } from 'helia'
-import { Libp2pOptions } from './libp2p-config.js'
+import { bootstrapConfig, Libp2pOptions, localBootstrapConfig, LocalLibp2pOptions } from './libp2p-config.js'
 import { IDBDatastore } from 'datastore-idb';
 import { IDBBlockstore } from 'blockstore-idb';
 import { CID } from 'multiformats/cid'
@@ -10,14 +10,14 @@ import { peerIdFromString } from '@libp2p/peer-id'
 import { multiaddr } from '@multiformats/multiaddr'
 
 const TOPIC = '_messages._chatter'
-const DISCOVERY_TOPIC = '_peer-discovery._p2p._pubsub'
 const DISCOVERY_MARKER = '_chatter._peer-discovery._p2p._pubsub'
 const PEER_EXCHANGE_TOPIC = '_chatter._peer-exchange._p2p._pubsub'
 const TOPIC_SUBSCRIBER_TAG = 'chatter-topic-subscriber'
 const TOPIC_SUBSCRIPTION_TIMEOUT = 5000
 const DISCOVERY_BLOCK_REQUEST_TIMEOUT = 30000
-const DISCOVERY_REFRESH_INTERVAL = 60000
+const DISCOVERY_REFRESH_INTERVAL = 10000
 const PEER_EXCHANGE_INTERVAL = 15000
+const BOOTSTRAP_REDIAL_INTERVAL = 10000
 const MAX_EXCHANGED_PEERS = 50
 const MAX_ADDRESSES_PER_PEER = 12
 const MAX_PEER_EXCHANGE_BYTES = 65536
@@ -25,6 +25,8 @@ const AI_REPLY_INTERVAL = 30000
 const MODEL_ID = 'SmolLM2-360M-Instruct-q4f16_1-MLC'
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
+
+localStorage.setItem('debug', 'libp2p:none')
 
 async function pinDiscoveryBlock(helia) {
   const block = textEncoder.encode(DISCOVERY_MARKER)
@@ -85,6 +87,9 @@ function App() {
   const pubsubRef = useRef(null)
   const peerIdRef = useRef('')
 
+  const isHttp = typeof window !== 'undefined' && window.location?.protocol === 'http:'
+  const libp2pOptions = isHttp ? LocalLibp2pOptions : Libp2pOptions
+
   const appendMessage = (message) => {
     const history = [...messageHistoryRef.current, message]
     messageHistoryRef.current = history
@@ -121,9 +126,11 @@ function App() {
     let statsInterval
     let discoveryInterval
     let peerExchangeInterval
+    let bootstrapRedialInterval
     let disposed = false
     let discoveryRequestRunning = false
     let peerExchangeRunning = false
+    let bootstrapRedialRunning = false
     let aiReplyRunning = false
     let aiUnavailable = false
     let lastAiMessageSentAt = 0
@@ -274,8 +281,11 @@ function App() {
         dialingPeers.has(peerIdString) ||
         helia?.libp2p.getConnections(peerId).length > 0
       ) {
+        console.log("skipping: ", peerIdString)
         return
       }
+
+      console.log("dialing: ", peerIdString)
 
       queuedPeers.add(peerIdString)
       dialQueue.push(peerId)
@@ -539,6 +549,63 @@ function App() {
       }
     }
 
+    async function redialBootstrapNodes() {
+      const config = isHttp ? localBootstrapConfig : bootstrapConfig
+
+      if (
+        disposed ||
+        helia == null ||
+        bootstrapRedialRunning ||
+        helia.libp2p.getPeers().length >= 5
+      ) {
+        return
+      }
+
+      const connectedPeerIds = new Set(
+        helia.libp2p.getPeers().map((peerId) => peerId.toString()),
+      )
+
+      const addressesToDial = config.list.filter((address) => {
+        const ma = multiaddr(address)
+        const peerId = ma.getPeerId?.()
+        if (!peerId) {
+          return true
+        }
+
+        if (connectedPeerIds.has(peerId)) {
+          return false
+        }
+
+        // Extra guard in case getPeers() lags behind an active connection
+        return helia.libp2p.getConnections().every(
+          (conn) => conn.remotePeer.toString() !== peerId,
+        )
+      })
+
+      if (addressesToDial.length === 0) {
+        return
+      }
+
+      bootstrapRedialRunning = true
+      try {
+        const results = await Promise.allSettled(
+          addressesToDial.map((address) =>
+            helia.libp2p.dial(multiaddr(address)),
+          ),
+        )
+        results.forEach((result, index) => {
+          if (result.status === 'rejected' && !disposed) {
+            console.warn(
+              `Unable to redial bootstrap node ${addressesToDial[index]}`,
+              result.reason,
+            )
+          }
+        })
+      } finally {
+        bootstrapRedialRunning = false
+      }
+    }
+
     const initializeModel = async () => {
       try {
         const { CreateMLCEngine } = await import('@mlc-ai/web-llm')
@@ -565,8 +632,7 @@ function App() {
           pendingAiConversations.length = 0
           setAiStatus('Unavailable')
           setError(
-            `AI model unavailable: ${
-              modelError instanceof Error ? modelError.message : String(modelError)
+            `AI model unavailable: ${modelError instanceof Error ? modelError.message : String(modelError)
             }`,
           )
         }
@@ -574,6 +640,7 @@ function App() {
     }
 
     const startNode = async () => {
+
       try {
         const datastore = new IDBDatastore('datastore')
         const blockstore = new IDBBlockstore('./blockstore')
@@ -582,7 +649,7 @@ function App() {
         await blockstore.open()
 
         helia = await createHelia({
-          libp2p: Libp2pOptions,
+          libp2p: libp2pOptions,
           datastore,
           blockstore,
           codecs: [raw],
@@ -623,15 +690,26 @@ function App() {
         peerExchangeInterval = setInterval(() => {
           void publishPeerExchange()
         }, PEER_EXCHANGE_INTERVAL)
+        helia.libp2p.addEventListener('peer:disconnect', redialBootstrapNodes)
+        bootstrapRedialInterval = setInterval(
+          redialBootstrapNodes,
+          BOOTSTRAP_REDIAL_INTERVAL,
+        )
 
         const updateNetworkStats = () => {
+          console.log({
+            addrs: helia.libp2p.getMultiaddrs().map(ma => ma.toString()),
+            subs: pubsub.getSubscribers(TOPIC),
+            peers: helia.libp2p.getPeers().map(p => p.toString()),
+            topics: pubsub.getTopics()
+          })
           setNetworkStats({
             relayAddresses: helia.libp2p
               .getMultiaddrs()
               .filter((address) => address.toString().includes('/p2p-circuit'))
               .length,
             peers: helia.libp2p.getPeers().length,
-            topicPeers: pubsub.getSubscribers(DISCOVERY_TOPIC).length,
+            topicPeers: pubsub.getSubscribers(TOPIC).length,
           })
         }
 
@@ -660,6 +738,7 @@ function App() {
       clearInterval(statsInterval)
       clearInterval(discoveryInterval)
       clearInterval(peerExchangeInterval)
+      clearInterval(bootstrapRedialInterval)
       pubsub?.removeEventListener('message', handleMessage)
       pubsub?.removeEventListener(
         'subscription-change',
@@ -758,9 +837,8 @@ function App() {
           ) : (
             messages.map((message) => (
               <article
-                className={`message ${
-                  message.sender === peerId ? 'message-own' : ''
-                }`}
+                className={`message ${message.sender === peerId ? 'message-own' : ''
+                  }`}
                 key={message.id}
               >
                 <div className="message-meta">
@@ -769,9 +847,8 @@ function App() {
                       ? message.isAiGenerated
                         ? 'You (AI)'
                         : 'You'
-                      : `${message.sender.slice(0, 12)}…${
-                          message.isAiGenerated ? ' (AI)' : ''
-                        }`}
+                      : `${message.sender.slice(0, 12)}…${message.isAiGenerated ? ' (AI)' : ''
+                      }`}
                   </span>
                   <time dateTime={new Date(message.timestamp).toISOString()}>
                     {new Date(message.timestamp).toLocaleTimeString()}
