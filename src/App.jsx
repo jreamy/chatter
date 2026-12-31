@@ -8,6 +8,15 @@ import * as raw from 'multiformats/codecs/raw'
 import { sha256 } from 'multiformats/hashes/sha2'
 import { peerIdFromString } from '@libp2p/peer-id'
 import { multiaddr } from '@multiformats/multiaddr'
+import {
+  buildRandomTfjsModel,
+  createTrainingSequences,
+  decodeTokens,
+  END_TOKEN,
+  oneHotEncode,
+  tokenizeWord,
+  VOCAB_SIZE,
+} from './tfjs-benchmark.js'
 
 const TOPIC = '_messages._chatter'
 const DISCOVERY_MARKER = '_chatter._peer-discovery._p2p._pubsub'
@@ -81,14 +90,50 @@ function App() {
   const [ready, setReady] = useState(false)
   const [peerId, setPeerId] = useState('')
   const [showScrollButton, setShowScrollButton] = useState(false)
+  const [tfjsStatus, setTfjsStatus] = useState('Loading TensorFlow.js')
+  const [benchmarkRunning, setBenchmarkRunning] = useState(false)
+  const [benchmarkResults, setBenchmarkResults] = useState([])
+  const [benchmarkError, setBenchmarkError] = useState('')
   const messagesRef = useRef(null)
   const isAtBottomRef = useRef(true)
   const messageHistoryRef = useRef([])
   const pubsubRef = useRef(null)
   const peerIdRef = useRef('')
+  const aiEngineRef = useRef(null)
+  const tfjsRef = useRef(null)
 
   const isHttp = typeof window !== 'undefined' && window.location?.protocol === 'http:'
   const libp2pOptions = isHttp ? LocalLibp2pOptions : Libp2pOptions
+
+  useEffect(() => {
+    let disposed = false
+
+    const initializeTfjs = async () => {
+      try {
+        const tf = await import('@tensorflow/tfjs')
+        await tf.ready()
+        if (!disposed) {
+          tfjsRef.current = tf
+          setTfjsStatus('Ready')
+        }
+      } catch (tfjsError) {
+        if (!disposed) {
+          console.error('Unable to initialize TensorFlow.js', tfjsError)
+          setTfjsStatus('Unavailable')
+          setBenchmarkError(
+            `TensorFlow.js unavailable: ${tfjsError instanceof Error ? tfjsError.message : String(tfjsError)}`,
+          )
+        }
+      }
+    }
+
+    void initializeTfjs()
+
+    return () => {
+      disposed = true
+      tfjsRef.current = null
+    }
+  }, [])
 
   const appendMessage = (message) => {
     const history = [...messageHistoryRef.current, message]
@@ -623,6 +668,7 @@ function App() {
         }
 
         aiEngine = engine
+        aiEngineRef.current = engine
         setAiStatus('Ready')
         void processAiQueue()
       } catch (modelError) {
@@ -749,6 +795,7 @@ function App() {
       pubsubRef.current = null
 
       if (aiEngine != null) {
+        aiEngineRef.current = null
         void aiEngine.unload().catch((unloadError) => {
           console.error('Unable to unload the AI model', unloadError)
         })
@@ -798,6 +845,159 @@ function App() {
     }
   }
 
+  const runTfjsBenchmark = async () => {
+    const engine = aiEngineRef.current
+    const tf = tfjsRef.current
+
+    if (engine == null || tf == null || benchmarkRunning) {
+      return
+    }
+
+    setBenchmarkRunning(true)
+    setBenchmarkError('')
+    setBenchmarkResults([])
+
+    try {
+      const completion = await engine.chat.completions.create({
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Return only exactly 100 random English words. Duplicates are allowed. Put one word on each line with no numbering, punctuation, or explanation.',
+          },
+          {
+            role: 'user',
+            content: 'Generate the 100 random words now.',
+          },
+        ],
+        temperature: 1.1,
+        max_tokens: 1200,
+      })
+      const content = completion.choices?.[0]?.message?.content ?? ''
+      const words = content.match(/[a-z]+/gi)?.slice(0, 100) ?? []
+
+      if (words.length !== 100) {
+        throw new Error(
+          `The local model returned ${words.length} words; exactly 100 are required.`,
+        )
+      }
+
+      const testIndices = new Set()
+      while (testIndices.size < 10) {
+        testIndices.add(Math.floor(Math.random() * words.length))
+      }
+      const trainingWords = words.filter((_, index) => !testIndices.has(index))
+      const testWords = [...testIndices].map((index) => words[index])
+      const trainingGroups = new Map()
+      trainingWords.forEach((word) => {
+        const sequences = createTrainingSequences(word)
+        const group = trainingGroups.get(sequences.encoder.length) ?? []
+        group.push(sequences)
+        trainingGroups.set(sequences.encoder.length, group)
+      })
+      const results = []
+
+      for (let index = 0; index < 3; index += 1) {
+        const startedAt = performance.now()
+        const { model, architecture } = buildRandomTfjsModel(tf)
+
+        try {
+          for (const group of trainingGroups.values()) {
+            const encoderInputs = tf.tensor3d(
+              group.map(({ encoder }) => oneHotEncode(encoder)),
+            )
+            const decoderInputs = tf.tensor3d(
+              group.map(({ target }) => target.map(() => [0])),
+            )
+            const targets = tf.tensor3d(
+              group.map(({ target }) => oneHotEncode(target)),
+            )
+
+            try {
+              await model.fit([encoderInputs, decoderInputs], targets, {
+                epochs: 25,
+                batchSize: Math.min(16, group.length),
+                shuffle: true,
+                verbose: 0,
+              })
+            } finally {
+              encoderInputs.dispose()
+              decoderInputs.dispose()
+              targets.dispose()
+            }
+          }
+
+          const predictions = []
+          for (const word of testWords) {
+            const encoderTokens = [...tokenizeWord(word), END_TOKEN]
+            const encoderInput = tf.tensor3d([
+              oneHotEncode(encoderTokens),
+            ])
+            const predictedTokens = []
+            const maxOutputLength = Math.max(32, encoderTokens.length * 2)
+
+            try {
+              for (let step = 0; step < maxOutputLength; step += 1) {
+                const decoderInput = tf.zeros([1, step + 1, 1])
+                let output
+                try {
+                  output = model.predict([encoderInput, decoderInput])
+                  const probabilities = await output.data()
+                  const lastStepOffset = step * VOCAB_SIZE
+                  let nextToken = 0
+                  for (let token = 1; token < VOCAB_SIZE; token += 1) {
+                    if (
+                      probabilities[lastStepOffset + token] >
+                      probabilities[lastStepOffset + nextToken]
+                    ) {
+                      nextToken = token
+                    }
+                  }
+                  if (nextToken === END_TOKEN) {
+                    break
+                  }
+                  predictedTokens.push(nextToken)
+                } finally {
+                  decoderInput.dispose()
+                  output?.dispose()
+                }
+              }
+              predictions.push(decodeTokens(predictedTokens))
+            } finally {
+              encoderInput.dispose()
+            }
+          }
+
+          results.push({
+            name: `Model ${index + 1}`,
+            architecture,
+            durationMs: performance.now() - startedAt,
+            predictions: testWords.map((word, wordIndex) => ({
+              word,
+              predicted: predictions[wordIndex],
+              correct:
+                predictions[wordIndex] ===
+                word.toLowerCase().replace(/[^a-z]/g, ''),
+            })),
+          })
+        } finally {
+          model.dispose()
+        }
+      }
+
+      setBenchmarkResults(results)
+    } catch (benchmarkRunError) {
+      console.error('Unable to complete the TensorFlow.js benchmark', benchmarkRunError)
+      setBenchmarkError(
+        benchmarkRunError instanceof Error
+          ? benchmarkRunError.message
+          : String(benchmarkRunError),
+      )
+    } finally {
+      setBenchmarkRunning(false)
+    }
+  }
+
   return (
     <main className="chat">
       <header className="chat-header">
@@ -820,6 +1020,7 @@ function App() {
               {networkStats.topicPeers} topic peers
             </span>
             <span title="Local WebLLM model status">AI: {aiStatus}</span>
+            <span title="TensorFlow.js status">TF.js: {tfjsStatus}</span>
           </p>
         </div>
       </header>
@@ -832,6 +1033,102 @@ function App() {
           aria-label="Messages"
           aria-live="polite"
         >
+          <section className="benchmark" aria-labelledby="benchmark-title">
+            <div className="benchmark-heading">
+              <div>
+                <h2 id="benchmark-title">Random model benchmark</h2>
+                <p>
+                  Train on 90 words; test 10 held-out words. Decoder state comes
+                  from the encoder, with zero-valued steps controlling output length.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={runTfjsBenchmark}
+                disabled={
+                  benchmarkRunning || aiStatus !== 'Ready' || tfjsStatus !== 'Ready'
+                }
+              >
+                {benchmarkRunning ? 'Running…' : 'Run benchmark'}
+              </button>
+            </div>
+            {benchmarkError && (
+              <p className="benchmark-error" role="alert">
+                {benchmarkError}
+              </p>
+            )}
+            {benchmarkResults.length > 0 && (
+              <>
+                <div className="benchmark-table-wrapper">
+                  <table>
+                    <caption>Variable-length LSTM autoencoder performance</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Model</th>
+                        <th scope="col">Encoder → decoder</th>
+                        <th scope="col">Time</th>
+                        <th scope="col">Accuracy</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {benchmarkResults.map((result) => {
+                        const correct = result.predictions.filter(
+                          (prediction) => prediction.correct,
+                        ).length
+                        return (
+                          <tr key={result.name}>
+                            <th scope="row">{result.name}</th>
+                            <td>{result.architecture}</td>
+                            <td>{(result.durationMs / 1000).toFixed(2)} s</td>
+                            <td>
+                              {correct}/{result.predictions.length} exact words
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="benchmark-table-wrapper">
+                  <table>
+                    <caption>Reconstructions for the 10 held-out words</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Input word</th>
+                        {benchmarkResults.map((result) => (
+                          <th scope="col" key={result.name}>
+                            {result.name}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {benchmarkResults[0].predictions.map((prediction, index) => (
+                        <tr key={`${prediction.word}-${index}`}>
+                          <th scope="row">{prediction.word}</th>
+                          {benchmarkResults.map((result) => {
+                            const modelPrediction = result.predictions[index]
+                            return (
+                              <td
+                                key={result.name}
+                                className={
+                                  modelPrediction.correct
+                                    ? 'prediction-correct'
+                                    : 'prediction-incorrect'
+                                }
+                              >
+                                {modelPrediction.predicted || '(empty)'}
+                              </td>
+                            )
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </section>
           {messages.length === 0 ? (
             <p className="empty-state">No messages yet. Start the conversation.</p>
           ) : (
