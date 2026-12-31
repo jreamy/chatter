@@ -1,12 +1,15 @@
 import { noise } from '@libp2p/noise'
 import { yamux } from '@libp2p/yamux'
+import { autoNAT } from '@libp2p/autonat'
 import { circuitRelayServer } from '@libp2p/circuit-relay-v2'
 import { identify } from '@libp2p/identify'
 import { webSockets } from '@libp2p/websockets'
+import { tcp } from '@libp2p/tcp'
 import { createLibp2p } from 'libp2p'
 import { generateKeyPairFromSeed } from '@libp2p/crypto/keys'
 import { sha256 } from 'multiformats/hashes/sha2'
 import { gossipsub } from '@libp2p/gossipsub'
+import { pubsubPeerDiscovery } from '@libp2p/pubsub-peer-discovery'
 
 async function main () {
   const secret = new TextEncoder().encode('local-chatter-relay')
@@ -17,27 +20,36 @@ async function main () {
   const node = await createLibp2p({
     privateKey,
     addresses: {
-      listen: ['/ip4/0.0.0.0/tcp/9001/ws']
+      listen: [
+        '/ip4/0.0.0.0/tcp/9001/ws',
+        '/ip4/0.0.0.0/tcp/9002',
+      ],
     },
     transports: [
-      webSockets()
+      webSockets(),
+      tcp(),
     ],
-    connectionEncrypters: [
-      noise()
-    ],
-    streamMuxers: [
-      yamux()
-    ],
+    connectionEncrypters: [noise()],
+    streamMuxers: [yamux()],
     services: {
       identify: identify(),
+      autoNat: autoNAT(),
       relay: circuitRelayServer(),
-      pubsub: gossipsub({
-        allowPublishToZeroTopicPeers: true
-      })
-    }
+      pubsub: gossipsub(),
+    },
+    peerDiscovery: [
+        pubsubPeerDiscovery({
+            interval: 10000,
+            topics: [
+                '_chatter._peer-discovery._p2p._pubsub',
+            ]
+        })
+    ]
   })
 
-  node.services.pubsub.subscribe('_chatter._peer-discovery._p2p._pubsub')
+  node.services.pubsub.subscribe('_chatter._peer-exchange._p2p._pubsub')
+
+  node.start()
 
   node.addEventListener('peer:connect', (evt) => {
     console.log(`[connect] ${evt.detail.toString()}`)

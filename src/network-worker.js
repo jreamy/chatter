@@ -8,6 +8,11 @@ import {
   PEER_EXCHANGE_TOPIC,
 } from './helia-factory.js'
 
+import weald from 'weald' // or `import debug from 'debug'`
+
+// Must be called BEFORE creating the libp2p instance
+weald.enable('libp2p:connection-manager*,libp2p:connection-monitor*')
+
 const MAX_EXCHANGED_PEERS = 50
 const MAX_ADDRESSES_PER_PEER = 12
 const MAX_PEER_EXCHANGE_BYTES = 65536
@@ -177,7 +182,14 @@ async function startNode() {
 
     pubsub.addEventListener('message', handleMessage)
 
-    if (!isHttp) {
+    if (isHttp) {
+      helia.libp2p.addEventListener('peer:discovery', async (evt) => {
+        const peerInfo = evt.detail
+        console.log("[discovery]", peerInfo.id.toString(), peerInfo.multiaddrs.map(ma => ma.toString()))
+        // Dial using the PeerId so libp2p selects the best multiaddr
+        await helia.libp2p.dial(peerInfo.id)
+      })
+    } else {
       helia.libp2p.addEventListener('peer:disconnect', redialBootstrapNodes)
       bootstrapRedialInterval = setInterval(
         redialBootstrapNodes,

@@ -8,6 +8,7 @@ import { ping } from "@libp2p/ping";
 import { ipnsSelector } from "ipns/selector";
 import { ipnsValidator } from "ipns/validator";
 import { circuitRelayTransport } from "@libp2p/circuit-relay-v2";
+import { webTransport } from '@libp2p/webtransport'
 import { webRTC, webRTCDirect } from "@libp2p/webrtc";
 import { webSockets } from "@libp2p/websockets";
 import { noise } from "@libp2p/noise";
@@ -92,37 +93,44 @@ export const Libp2pOptions = {
   },
 };
 
-const isLocalhost = (ma) => {
-  const addr = ma.toString()
-  return (
-    addr.startsWith('/ip4/127.0.0.1/') ||
-    addr.startsWith('/ip6/::1/') ||
-    addr.startsWith('/dns4/localhost/') ||
-    addr.startsWith('/dns6/localhost/')
-  )
-}
+// const isLocalhost = (ma) => {
+//   const addr = ma.toString()
+//   return (
+//     addr.startsWith('/ip4/127.0.0.1/') ||
+//     addr.startsWith('/ip6/::1/') ||
+//     addr.startsWith('/dns4/localhost/') ||
+//     addr.startsWith('/dns6/localhost/')
+//   )
+// }
 
 export const LocalLibp2pOptions = {
 
   addresses: {
     listen: [
       "/p2p-circuit",
+      "/webrtc",
     ],
+    announceFilter: (multiaddrs) => multiaddrs
+  },
+
+  connectionManager: {
+    minConnections: 5,
   },
 
   connectionEncrypters: [noise()],
   streamMuxers: [yamux()],
   transports: [
-    webSockets(),
-    circuitRelayTransport()
-  ],
+      webSockets(),
+      webTransport(),
+      // webRTC(),
+      circuitRelayTransport(),
+    ],
   peerStore: {
     persistence: false,
-    threshold: 1,
   },
   connectionGater: {
     // Localhost/LAN testing only; remove or tighten for production
-    denyDialMultiaddr: async (ma) => !isLocalhost(ma),
+    denyDialMultiaddr: async () => false, // async (ma) => !isLocalhost(ma),
   },
   peerDiscovery: [
     bootstrap({
@@ -138,19 +146,10 @@ export const LocalLibp2pOptions = {
     }),
   ],
   services: {
-    // dht: kadDHT({
-    //   clientMode: false, // allow server mode
-    //   querySelfInterval: 1000,
-    // }),
-    identify: identify({
-      runOnLimitedConnection: true,
-    }),
+    identify: identify(),
     identifyPush: identifyPush(),
     pubsub: gossipsub({
       allowPublishToZeroTopicPeers: true,
-      scoreParams: {
-        topics: { "_chatter._peer-discovery._p2p._pubsub": 100 },
-      },
     }),
   }
 }

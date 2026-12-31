@@ -42,13 +42,13 @@ export async function createHeliaNode(libp2p) {
 
   await helia.start()
   
-  helia.libp2p.addEventListener('peer:discovery', (evt) => {
-    console.log('[discovery]', evt.detail.id.toString(), evt.detail.multiaddrs.map((m) => m.toString()))
-  })
+  // helia.libp2p.addEventListener('peer:discovery', (evt) => {
+  //   console.log('[discovery]', evt.detail.id.toString(), evt.detail.multiaddrs.map((m) => m.toString()))
+  // })
 
-  helia.libp2p.addEventListener('peer:connect', (evt) => {
-    console.log('[connect]', evt.detail.toString())
-  })
+  // helia.libp2p.addEventListener('peer:connect', (evt) => {
+  //   console.log('[connect]', evt.detail.toString())
+  // })
 
   const selfIdString = helia.libp2p.peerId.toString()
   const dht = helia.libp2p.services.dht
@@ -90,6 +90,7 @@ export async function createHeliaNode(libp2p) {
     const peerIdString = peerId.toString()
 
     while (Date.now() < deadline) {
+      console.log({"checking": "checking", subs: pubsub.getSubscribers(TOPIC)})
       if (
         pubsub
           ?.getSubscribers(TOPIC)
@@ -251,7 +252,10 @@ export async function createHeliaNode(libp2p) {
 
     peerExchangeRunning = true
     try {
-      const peers = []
+      const peers = [{
+          id: selfIdString,
+          multiaddrs: helia.libp2p.getMultiaddrs().map(ma => ma.toString()),
+      }]
       for (const subscriber of pubsub
         .getSubscribers(TOPIC)
         .slice(0, MAX_EXCHANGED_PEERS)) {
