@@ -91,3 +91,49 @@ export const Libp2pOptions = {
     }),
   },
 };
+
+const isLocalhost = (ma) => {
+  const addr = ma.toString()
+  return (
+    addr.startsWith('/ip4/127.0.0.1/') ||
+    addr.startsWith('/ip6/::1/') ||
+    addr.startsWith('/dns4/localhost/') ||
+    addr.startsWith('/dns6/localhost/')
+  )
+}
+
+export const LocalLibp2pOptions = {
+  ...Libp2pOptions,
+
+  addresses: {
+    listen: [
+      "/p2p-circuit",
+    ],
+  },
+  transports: [
+    circuitRelayTransport({ reservationConcurrency: 1 }),
+    webSockets(),
+  ],
+  connectionGater: {
+    // Localhost/LAN testing only; remove or tighten for production
+    denyDialMultiaddr: async (ma) => !isLocalhost(ma),
+    // Block inbound connections from non-loopback addresses
+    denyInboundConnection: async (maConn) => !isLocalhost(maConn.remoteAddr),
+    // Extra safeguard before encryption/upgrading
+    denyOutboundConnection: async (peerId, maConn) => !isLocalhost(maConn.remoteAddr)
+  },
+  peerDiscovery: [
+    bootstrap({
+      list: [
+        "/ip4/127.0.0.1/tcp/9001/ws/p2p/12D3KooWS8bcF1NnQDqmz99PnZoJNznhLqgdWcM4ybbkMgq8A1gQ",
+      ],
+    }),
+    pubsubPeerDiscovery({
+      interval: 10000,
+      topics: [
+        '_chatter._peer-discovery._p2p._pubsub',
+        '_peer-discovery._p2p._pubsub',
+      ]
+    }),
+  ],
+}

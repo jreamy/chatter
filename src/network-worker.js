@@ -1,7 +1,7 @@
 
 import { peerIdFromString } from '@libp2p/peer-id'
 import { multiaddr } from '@multiformats/multiaddr'
-import { bootstrapConfig, Libp2pOptions } from './libp2p-config.js'
+import { bootstrapConfig, Libp2pOptions, LocalLibp2pOptions } from './libp2p-config.js'
 import {
   TOPIC,
   createHeliaNode,
@@ -115,6 +115,7 @@ function handleMessage(event) {
 }
 
 function updateNetworkStats() {
+  console.log(pubsub.getSubscribers(TOPIC))
   emit({
     type: 'stats',
     stats: {
@@ -158,8 +159,11 @@ async function redialBootstrapNodes() {
 }
 
 async function startNode() {
+  const isHttp = typeof self !== 'undefined' && self.location?.protocol === 'http:'
+  console.log({isHttp, proto: self?.location?.protocol})
+
   try {
-    ({ helia, pubsub, queuePeerDial, stop } = await createHeliaNode(Libp2pOptions))
+    ({ helia, pubsub, queuePeerDial, stop } = await createHeliaNode(isHttp ? LocalLibp2pOptions : Libp2pOptions))
     if (disposed) {
       await stop()
       self.close()
@@ -167,13 +171,17 @@ async function startNode() {
     }
 
     pubsub.addEventListener('message', handleMessage)
-    helia.libp2p.addEventListener('peer:disconnect', redialBootstrapNodes)
+    if (!isHttp) {
+      helia.libp2p.addEventListener('peer:disconnect', redialBootstrapNodes)
+      bootstrapRedialInterval = setInterval(
+        redialBootstrapNodes,
+        BOOTSTRAP_REDIAL_INTERVAL,
+      )
+    }
+
     updateNetworkStats()
     statsInterval = setInterval(updateNetworkStats, 3000)
-    bootstrapRedialInterval = setInterval(
-      redialBootstrapNodes,
-      BOOTSTRAP_REDIAL_INTERVAL,
-    )
+    
     emit({ type: 'ready', peerId: helia.libp2p.peerId.toString() })
     emit({ type: 'status', status: 'Connected' })
   } catch (error) {

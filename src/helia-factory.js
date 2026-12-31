@@ -171,9 +171,11 @@ export async function createHeliaNode(libp2p) {
       dialingPeers.has(peerIdString) ||
       hasGossipSubStream(peerId)
     ) {
+      console.log("skipping: ", peerIdString)
       return
     }
 
+    console.log("dialing: ", peerIdString)
     queuedPeers.add(peerIdString)
     dialQueue.push(peerId)
     processDialQueue()
