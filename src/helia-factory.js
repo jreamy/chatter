@@ -39,7 +39,16 @@ export async function createHeliaNode(libp2p) {
     blockstore,
     codecs: [raw],
   })
+
   await helia.start()
+  
+  helia.libp2p.addEventListener('peer:discovery', (evt) => {
+    console.log('[discovery]', evt.detail.id.toString(), evt.detail.multiaddrs.map((m) => m.toString()))
+  })
+
+  helia.libp2p.addEventListener('peer:connect', (evt) => {
+    console.log('[connect]', evt.detail.toString())
+  })
 
   const selfIdString = helia.libp2p.peerId.toString()
   const dht = helia.libp2p.services.dht

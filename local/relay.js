@@ -4,32 +4,18 @@ import { circuitRelayServer } from '@libp2p/circuit-relay-v2'
 import { identify } from '@libp2p/identify'
 import { webSockets } from '@libp2p/websockets'
 import { createLibp2p } from 'libp2p'
-
-function getReservedPeerIds (relayService) {
-  // Exact field names vary across @libp2p/circuit-relay-v2 releases
-  const reservations =
-    relayService?.reservations ??
-    relayService?.server?.reservations
-
-  if (!reservations) {
-    return null
-  }
-
-  if (reservations instanceof Map) {
-    return [...reservations.keys()].map((id) => id.toString())
-  }
-
-  if (Array.isArray(reservations)) {
-    return reservations
-      .map((entry) => entry?.peerId?.toString?.() ?? entry?.toString?.())
-      .filter(Boolean)
-  }
-
-  return null
-}
+import { generateKeyPairFromSeed } from '@libp2p/crypto/keys'
+import { sha256 } from 'multiformats/hashes/sha2'
+import { gossipsub } from '@libp2p/gossipsub'
 
 async function main () {
+  const secret = new TextEncoder().encode('local-chatter-relay')
+  const hash = await sha256.digest(secret)
+  const seed = hash.digest
+  const privateKey = await generateKeyPairFromSeed('Ed25519', seed)
+
   const node = await createLibp2p({
+    privateKey,
     addresses: {
       listen: ['/ip4/0.0.0.0/tcp/9001/ws']
     },
@@ -44,9 +30,14 @@ async function main () {
     ],
     services: {
       identify: identify(),
-      relay: circuitRelayServer()
+      relay: circuitRelayServer(),
+      pubsub: gossipsub({
+        allowPublishToZeroTopicPeers: true
+      })
     }
   })
+
+  node.services.pubsub.subscribe('_chatter._peer-discovery._p2p._pubsub')
 
   node.addEventListener('peer:connect', (evt) => {
     console.log(`[connect] ${evt.detail.toString()}`)
@@ -56,31 +47,10 @@ async function main () {
     console.log(`[disconnect] ${evt.detail.toString()}`)
   })
 
-  const seenReservations = new Set()
-  const pollInterval = setInterval(() => {
-    const reservedPeers = getReservedPeerIds(node.services.relay)
-    if (!reservedPeers) {
-      return
-    }
-
-    const currentSet = new Set(reservedPeers)
-
-    for (const peerId of currentSet) {
-      if (!seenReservations.has(peerId)) {
-        seenReservations.add(peerId)
-        console.log(`[relay-reservation] ${peerId}/p2p-circuit`)
-      }
-    }
-
-    for (const peerId of seenReservations) {
-      if (!currentSet.has(peerId)) {
-        seenReservations.delete(peerId)
-        console.log(`[relay-reservation-expired] ${peerId}`)
-      }
-    }
-  }, 2000)
-
-  pollInterval.unref?.()
+  node.addEventListener('connection:open', (evt) => {
+    const conn = evt.detail
+    console.log(`[conn:open] ${conn.remotePeer.toString()} via ${conn.remoteAddr.toString()}`)
+  })
 
   console.log(`Node started with id ${node.peerId.toString()}`)
   console.log('Listening on:')

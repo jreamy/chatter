@@ -115,7 +115,12 @@ function handleMessage(event) {
 }
 
 function updateNetworkStats() {
-  console.log(pubsub.getSubscribers(TOPIC))
+  console.log({ 
+    addrs: helia.libp2p.getMultiaddrs().map(ma => ma.toString()), 
+    subs: pubsub.getSubscribers(TOPIC),
+    peers: helia.libp2p.getPeers().map(p => p.toString()),
+    topics: pubsub.getTopics()
+   })
   emit({
     type: 'stats',
     stats: {
@@ -171,6 +176,7 @@ async function startNode() {
     }
 
     pubsub.addEventListener('message', handleMessage)
+
     if (!isHttp) {
       helia.libp2p.addEventListener('peer:disconnect', redialBootstrapNodes)
       bootstrapRedialInterval = setInterval(

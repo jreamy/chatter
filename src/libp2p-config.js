@@ -103,37 +103,54 @@ const isLocalhost = (ma) => {
 }
 
 export const LocalLibp2pOptions = {
-  ...Libp2pOptions,
 
   addresses: {
     listen: [
       "/p2p-circuit",
     ],
   },
+
+  connectionEncrypters: [noise()],
+  streamMuxers: [yamux()],
   transports: [
-    circuitRelayTransport({ reservationConcurrency: 1 }),
     webSockets(),
+    circuitRelayTransport()
   ],
+  peerStore: {
+    persistence: false,
+    threshold: 1,
+  },
   connectionGater: {
     // Localhost/LAN testing only; remove or tighten for production
     denyDialMultiaddr: async (ma) => !isLocalhost(ma),
-    // Block inbound connections from non-loopback addresses
-    denyInboundConnection: async (maConn) => !isLocalhost(maConn.remoteAddr),
-    // Extra safeguard before encryption/upgrading
-    denyOutboundConnection: async (peerId, maConn) => !isLocalhost(maConn.remoteAddr)
   },
   peerDiscovery: [
     bootstrap({
       list: [
-        "/ip4/127.0.0.1/tcp/9001/ws/p2p/12D3KooWS8bcF1NnQDqmz99PnZoJNznhLqgdWcM4ybbkMgq8A1gQ",
+        "/ip4/127.0.0.1/tcp/9001/ws/p2p/12D3KooWRAf9jBzt3gnzDHmnWE3DTMbr7Kr5vbWeqzDD8Dc1EWs4",
       ],
     }),
     pubsubPeerDiscovery({
       interval: 10000,
       topics: [
-        '_chatter._peer-discovery._p2p._pubsub',
-        '_peer-discovery._p2p._pubsub',
+        '_chatter._peer-discovery._p2p._pubsub'
       ]
     }),
   ],
+  services: {
+    // dht: kadDHT({
+    //   clientMode: false, // allow server mode
+    //   querySelfInterval: 1000,
+    // }),
+    identify: identify({
+      runOnLimitedConnection: true,
+    }),
+    identifyPush: identifyPush(),
+    pubsub: gossipsub({
+      allowPublishToZeroTopicPeers: true,
+      scoreParams: {
+        topics: { "_chatter._peer-discovery._p2p._pubsub": 100 },
+      },
+    }),
+  }
 }
