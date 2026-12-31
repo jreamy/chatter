@@ -1,7 +1,7 @@
 
 import { peerIdFromString } from '@libp2p/peer-id'
 import { multiaddr } from '@multiformats/multiaddr'
-import { Libp2pOptions } from './libp2p-config.js'
+import { bootstrapConfig, Libp2pOptions } from './libp2p-config.js'
 import {
   TOPIC,
   createHeliaNode,
@@ -11,6 +11,7 @@ import {
 const MAX_EXCHANGED_PEERS = 50
 const MAX_ADDRESSES_PER_PEER = 12
 const MAX_PEER_EXCHANGE_BYTES = 65536
+const BOOTSTRAP_REDIAL_INTERVAL = 60000
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
 
@@ -21,6 +22,8 @@ let stop
 let queuePeerDial
 let disposed = false
 let statsInterval
+let bootstrapRedialInterval
+let bootstrapRedialRunning = false
 
 const emit = (message) => self.postMessage(message)
 const errorMessage = (error) =>
@@ -124,6 +127,36 @@ function updateNetworkStats() {
   })
 }
 
+async function redialBootstrapNodes() {
+  if (
+    disposed ||
+    helia == null ||
+    bootstrapRedialRunning ||
+    helia.libp2p.getPeers().length >= 5
+  ) {
+    return
+  }
+
+  bootstrapRedialRunning = true
+  try {
+    const results = await Promise.allSettled(
+      bootstrapConfig.list.map((address) =>
+        helia.libp2p.dial(multiaddr(address)),
+      ),
+    )
+    results.forEach((result, index) => {
+      if (result.status === 'rejected' && !disposed) {
+        console.warn(
+          `Unable to redial bootstrap node ${bootstrapConfig.list[index]}`,
+          result.reason,
+        )
+      }
+    })
+  } finally {
+    bootstrapRedialRunning = false
+  }
+}
+
 async function startNode() {
   try {
     ({ helia, pubsub, queuePeerDial, stop } = await createHeliaNode(Libp2pOptions))
@@ -134,8 +167,13 @@ async function startNode() {
     }
 
     pubsub.addEventListener('message', handleMessage)
+    helia.libp2p.addEventListener('peer:disconnect', redialBootstrapNodes)
     updateNetworkStats()
     statsInterval = setInterval(updateNetworkStats, 3000)
+    bootstrapRedialInterval = setInterval(
+      redialBootstrapNodes,
+      BOOTSTRAP_REDIAL_INTERVAL,
+    )
     emit({ type: 'ready', peerId: helia.libp2p.peerId.toString() })
     emit({ type: 'status', status: 'Connected' })
   } catch (error) {
@@ -164,7 +202,9 @@ async function stopNode() {
   }
   disposed = true
   clearInterval(statsInterval)
+  clearInterval(bootstrapRedialInterval)
 
+  helia?.libp2p.removeEventListener('peer:disconnect', redialBootstrapNodes)
   if (pubsub != null) {
     pubsub.removeEventListener('message', handleMessage)
   }
