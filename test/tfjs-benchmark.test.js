@@ -13,18 +13,14 @@ test('LSTM autoencoder accepts independent variable input and output lengths', a
   const inputWord = createTrainingSequences('cat')
   const outputWord = createTrainingSequences('mountains')
   const encoderInput = tf.tensor3d([oneHotEncode(inputWord.encoder)])
-  const decoderInput = tf.tensor3d([oneHotEncode(outputWord.decoderInput)])
+  const decoderInput = tf.zeros([1, outputWord.target.length, 1])
 
   try {
     const trainingEncoder = tf.tensor3d([
       oneHotEncode(inputWord.encoder),
     ])
-    const trainingDecoder = tf.tensor3d([
-      oneHotEncode(inputWord.decoderInput),
-    ])
-    const trainingTarget = tf.tensor3d([
-      oneHotEncode(inputWord.target),
-    ])
+    const trainingDecoder = tf.zeros([1, outputWord.target.length, 1])
+    const trainingTarget = tf.tensor3d([oneHotEncode(outputWord.target)])
     try {
       await model.fit([trainingEncoder, trainingDecoder], trainingTarget, {
         epochs: 1,
@@ -38,14 +34,19 @@ test('LSTM autoencoder accepts independent variable input and output lengths', a
 
     const prediction = model.predict([encoderInput, decoderInput])
     try {
-      assert.deepEqual(prediction.shape, [1, outputWord.target.length, 28])
+      assert.deepEqual(prediction.shape, [1, outputWord.target.length, 27])
     } finally {
       prediction.dispose()
     }
 
-    assert.deepEqual(model.inputs[0].shape, [null, null, 28])
-    assert.deepEqual(model.inputs[1].shape, [null, null, 28])
-    assert.deepEqual(model.outputs[0].shape, [null, null, 28])
+    assert.deepEqual(model.inputs[0].shape, [null, null, 27])
+    assert.deepEqual(model.inputs[1].shape, [null, null, 1])
+    assert.deepEqual(model.outputs[0].shape, [null, null, 27])
+    assert.equal(
+      model.layers.find((layer) => layer.name === 'decoder_lstm').getWeights()[0]
+        .shape[0],
+      1,
+    )
   } finally {
     encoderInput.dispose()
     decoderInput.dispose()

@@ -14,7 +14,6 @@ import {
   decodeTokens,
   END_TOKEN,
   oneHotEncode,
-  START_TOKEN,
   tokenizeWord,
   VOCAB_SIZE,
 } from './tfjs-benchmark.js'
@@ -908,7 +907,7 @@ function App() {
               group.map(({ encoder }) => oneHotEncode(encoder)),
             )
             const decoderInputs = tf.tensor3d(
-              group.map(({ decoderInput }) => oneHotEncode(decoderInput)),
+              group.map(({ target }) => target.map(() => [0])),
             )
             const targets = tf.tensor3d(
               group.map(({ target }) => oneHotEncode(target)),
@@ -934,20 +933,17 @@ function App() {
             const encoderInput = tf.tensor3d([
               oneHotEncode(encoderTokens),
             ])
-            const decoderTokens = [START_TOKEN]
+            const predictedTokens = []
             const maxOutputLength = Math.max(32, encoderTokens.length * 2)
 
             try {
               for (let step = 0; step < maxOutputLength; step += 1) {
-                const decoderInput = tf.tensor3d([
-                  oneHotEncode(decoderTokens),
-                ])
+                const decoderInput = tf.zeros([1, step + 1, 1])
                 let output
                 try {
                   output = model.predict([encoderInput, decoderInput])
                   const probabilities = await output.data()
-                  const lastStepOffset =
-                    (decoderTokens.length - 1) * VOCAB_SIZE
+                  const lastStepOffset = step * VOCAB_SIZE
                   let nextToken = 0
                   for (let token = 1; token < VOCAB_SIZE; token += 1) {
                     if (
@@ -957,16 +953,16 @@ function App() {
                       nextToken = token
                     }
                   }
-                  if (nextToken === END_TOKEN || nextToken === START_TOKEN) {
+                  if (nextToken === END_TOKEN) {
                     break
                   }
-                  decoderTokens.push(nextToken)
+                  predictedTokens.push(nextToken)
                 } finally {
                   decoderInput.dispose()
                   output?.dispose()
                 }
               }
-              predictions.push(decodeTokens(decoderTokens.slice(1)))
+              predictions.push(decodeTokens(predictedTokens))
             } finally {
               encoderInput.dispose()
             }
@@ -1042,8 +1038,8 @@ function App() {
               <div>
                 <h2 id="benchmark-title">Random model benchmark</h2>
                 <p>
-                  Train on 90 words; test variable-length character reconstruction
-                  on 10 held-out words.
+                  Train on 90 words; test 10 held-out words. Decoder state comes
+                  from the encoder, with zero-valued steps controlling output length.
                 </p>
               </div>
               <button

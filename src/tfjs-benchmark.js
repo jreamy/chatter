@@ -1,7 +1,6 @@
 export const LETTERS = 'abcdefghijklmnopqrstuvwxyz'
-export const START_TOKEN = LETTERS.length
-export const END_TOKEN = LETTERS.length + 1
-export const VOCAB_SIZE = LETTERS.length + 2
+export const END_TOKEN = LETTERS.length
+export const VOCAB_SIZE = LETTERS.length + 1
 const LATENT_SIZES = [16, 24, 32, 48]
 
 export function buildRandomTfjsModel(tf) {
@@ -14,7 +13,7 @@ export function buildRandomTfjsModel(tf) {
     name: 'encoder_lstm',
   })
   const [, encoderHiddenState, encoderCellState] = encoder.apply(encoderInput)
-  const decoderInput = tf.input({ shape: [null, VOCAB_SIZE], name: 'decoder_input' })
+  const decoderInput = tf.input({ shape: [null, 1], name: 'decoder_steps' })
   const decoder = tf.layers.lstm({
     units: latentSize,
     returnSequences: true,
@@ -39,7 +38,6 @@ export function buildRandomTfjsModel(tf) {
 
   return {
     model,
-    latentSize,
     architecture: `LSTM encoder (${latentSize}) → LSTM decoder (${latentSize}) → Dense (${VOCAB_SIZE})`,
   }
 }
@@ -55,7 +53,6 @@ export function createTrainingSequences(word) {
 
   return {
     encoder: [...characters, END_TOKEN],
-    decoderInput: [START_TOKEN, ...characters],
     target: [...characters, END_TOKEN],
   }
 }
