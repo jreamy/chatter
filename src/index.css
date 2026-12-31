@@ -131,6 +131,92 @@ h1 {
   overscroll-behavior: contain;
 }
 
+.benchmark {
+  margin-bottom: 24px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid #edf0f5;
+}
+
+.benchmark-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.benchmark-heading h2 {
+  margin: 0;
+  font-size: 1.1rem;
+}
+
+.benchmark-heading p {
+  margin: 5px 0 0;
+  color: #778198;
+  font-size: 0.85rem;
+}
+
+.benchmark-heading button {
+  flex: 0 0 auto;
+  padding: 10px 14px;
+  color: #fff;
+  font-weight: 700;
+  border: 0;
+  border-radius: 9px;
+  background: #5369dd;
+  cursor: pointer;
+}
+
+.benchmark-heading button:disabled {
+  background: #aeb8e9;
+  cursor: not-allowed;
+}
+
+.benchmark-table-wrapper {
+  overflow-x: auto;
+  margin-top: 14px;
+}
+
+.benchmark table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+  text-align: left;
+}
+
+.benchmark caption {
+  padding: 0 0 7px;
+  color: #5369dd;
+  font-weight: 700;
+  text-align: left;
+}
+
+.benchmark th,
+.benchmark td {
+  padding: 7px 8px;
+  border-bottom: 1px solid #edf0f5;
+  white-space: nowrap;
+}
+
+.benchmark thead th {
+  color: #68748a;
+  font-weight: 600;
+}
+
+.prediction-correct {
+  color: #16835a;
+}
+
+.prediction-incorrect {
+  color: #b43e3e;
+}
+
+.benchmark-error {
+  margin: 12px 0 0;
+  color: #b43e3e;
+  font-size: 0.85rem;
+}
+
 .scroll-to-latest {
   position: absolute;
   bottom: 14px;
@@ -259,6 +345,14 @@ h1 {
 
   .messages {
     padding: 20px;
+  }
+
+  .benchmark-heading {
+    align-items: flex-start;
+  }
+
+  .benchmark-heading button {
+    padding: 9px 10px;
   }
 
   .composer {

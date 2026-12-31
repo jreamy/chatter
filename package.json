@@ -31,6 +31,7 @@
     "@libp2p/yamux": "^8.0.16",
     "@mlc-ai/web-llm": "^0.2.89",
     "@multiformats/multiaddr": "^13.0.3",
+    "@tensorflow/tfjs": "^4.22.0",
     "@vitejs/plugin-react": "^5.1.1",
     "blockstore-core": "^7.0.1",
     "blockstore-idb": "^4.0.1",
