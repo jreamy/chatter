@@ -3,7 +3,7 @@ import { autoNAT } from "@libp2p/autonat";
 import { dcutr } from "@libp2p/dcutr";
 import { pubsubPeerDiscovery } from "@libp2p/pubsub-peer-discovery";
 import { identify, identifyPush } from "@libp2p/identify";
-import { kadDHT } from "@libp2p/kad-dht";
+import { kadDHT, removePublicAddressesMapper } from "@libp2p/kad-dht";
 import { ping } from "@libp2p/ping";
 import { ipnsSelector } from "ipns/selector";
 import { ipnsValidator } from "ipns/validator";
@@ -25,6 +25,12 @@ export const bootstrapConfig = {
     "/ip4/104.131.131.82/tcp/4001/p2p/QmaCpDMGvV2BGHeYERUEnRQAwe3N8SzbUtfsmvsqQLuvuJ",
   ],
 };
+
+export const localBootstrapConfig = {
+  list: [
+    "/ip4/127.0.0.1/tcp/9001/ws/p2p/12D3KooWRAf9jBzt3gnzDHmnWE3DTMbr7Kr5vbWeqzDD8Dc1EWs4",
+  ]
+}
 
 export const Libp2pOptions = {
   addresses: {
@@ -93,24 +99,13 @@ export const Libp2pOptions = {
   },
 };
 
-// const isLocalhost = (ma) => {
-//   const addr = ma.toString()
-//   return (
-//     addr.startsWith('/ip4/127.0.0.1/') ||
-//     addr.startsWith('/ip6/::1/') ||
-//     addr.startsWith('/dns4/localhost/') ||
-//     addr.startsWith('/dns6/localhost/')
-//   )
-// }
-
 export const LocalLibp2pOptions = {
 
   addresses: {
     listen: [
-      "/p2p-circuit",
       "/webrtc",
+      "/p2p-circuit",
     ],
-    announceFilter: (multiaddrs) => multiaddrs
   },
 
   connectionManager: {
@@ -122,7 +117,7 @@ export const LocalLibp2pOptions = {
   transports: [
       webSockets(),
       webTransport(),
-      // webRTC(),
+      webRTC(),
       circuitRelayTransport(),
     ],
   peerStore: {
@@ -133,11 +128,7 @@ export const LocalLibp2pOptions = {
     denyDialMultiaddr: async () => false, // async (ma) => !isLocalhost(ma),
   },
   peerDiscovery: [
-    bootstrap({
-      list: [
-        "/ip4/127.0.0.1/tcp/9001/ws/p2p/12D3KooWRAf9jBzt3gnzDHmnWE3DTMbr7Kr5vbWeqzDD8Dc1EWs4",
-      ],
-    }),
+    bootstrap(localBootstrapConfig),
     pubsubPeerDiscovery({
       interval: 10000,
       topics: [
@@ -150,6 +141,18 @@ export const LocalLibp2pOptions = {
     identifyPush: identifyPush(),
     pubsub: gossipsub({
       allowPublishToZeroTopicPeers: true,
+    }),
+    ping: ping(),
+    dht: kadDHT({
+      clientMode: false, // allow server mode
+      querySelfInterval: 1000,
+      peerInfoMapper: removePublicAddressesMapper,
+      validators: {
+        ipns: ipnsValidator,
+      },
+      selectors: {
+        ipns: ipnsSelector,
+      },
     }),
   }
 }
